@@ -1,6 +1,6 @@
 # VN Market Copilot
 
-Ứng dụng desktop cục bộ để theo dõi và phân tích chứng khoán Việt Nam: bảng giá realtime, chi tiết mã với nến/chỉ báo kỹ thuật, tổng quan thị trường và trợ lý AI (Claude) có dẫn nguồn dữ liệu.
+Ứng dụng desktop cục bộ để theo dõi và phân tích chứng khoán Việt Nam: bảng giá realtime, chi tiết mã với nến/chỉ báo kỹ thuật, tổng quan thị trường và trợ lý AI (OpenCode) có dẫn nguồn dữ liệu.
 
 > **Miễn trừ trách nhiệm:** ứng dụng chỉ cung cấp thông tin và phân tích kỹ thuật mang tính tham khảo, **không phải khuyến nghị đầu tư**. Nội dung do AI tạo có thể sai sót. Dữ liệu ở chế độ Demo là dữ liệu mô phỏng. Ứng dụng không đặt lệnh và không kết nối tài khoản chứng khoán.
 
@@ -9,7 +9,7 @@
 - **Tổng quan thị trường**: VN-Index, VN30, HNX-Index, UPCoM-Index; độ rộng thị trường (tăng/giảm/đứng, trần/sàn); thanh khoản; khối ngoại (ròng theo phiên, top mua/bán ròng); bản đồ nhiệt ngành dạng treemap (squarified); top 5 tăng/giảm mạnh nhất. Các thẻ có thể kéo/thả, đổi kích thước và bố cục được lưu cục bộ (`layout_overview`).
 - **Danh mục theo dõi**: giá, % thay đổi, khối lượng, sparkline, nhấp nháy xanh/đỏ theo tick, kéo để sắp xếp, tìm kiếm và thêm mã.
 - **Chi tiết mã**: biểu đồ nến + khối lượng (TradingView Lightweight Charts) với SMA/EMA/Bollinger/VWAP, RSI, MACD; chỉ báo tính hoàn toàn trong Rust (SMA/EMA/RSI/MACD/Bollinger/ATR/VWAP/Volume Profile); sổ lệnh; tab Cơ bản; tab Tin tức & sự kiện; tab Chỉ báo.
-- **Trợ lý AI (Claude)**: nút **“Phân tích mã này”** trả kết quả có cấu trúc (xu hướng, hỗ trợ/kháng cự, kịch bản tăng/cơ sở/giảm kèm điều kiện vô hiệu hoá, độ tin cậy, rủi ro, dữ liệu đã dùng/thiếu, thời điểm dữ liệu, miễn trừ trách nhiệm), stream tiến trình và công cụ dữ liệu; hội thoại theo ngữ cảnh mã; lịch sử phân tích lưu trong SQLite; ước tính chi phí mỗi lần chạy và ngân sách ngày.
+- **Trợ lý AI (OpenCode)**: nút **“Phân tích mã này”** trả kết quả có cấu trúc (xu hướng, hỗ trợ/kháng cự, kịch bản tăng/cơ sở/giảm kèm điều kiện vô hiệu hoá, độ tin cậy, rủi ro, dữ liệu đã dùng/thiếu, thời điểm dữ liệu, miễn trừ trách nhiệm) dựa trên bối cảnh dữ liệu lấy sẵn và chỉ báo tính trong Rust; hội thoại theo ngữ cảnh mã; lịch sử phân tích lưu trong SQLite; ước tính chi phí mỗi lần chạy và ngân sách ngày. Dùng dịch vụ OpenCode cục bộ (model miễn phí mặc định `opencode/deepseek-v4.1-flash-free`), không cần khoá Anthropic API.
 - **Tiện ích**: bảng lệnh Ctrl+K, phím tắt Alt+1…4, Ctrl+Shift+T đổi sáng/tối; giao diện tối mặc định, hỗ trợ giao diện sáng; chuỗi giao diện tiếng Việt; trạng thái loading/empty/error/dữ liệu cũ.
 
 ## Kiến trúc
@@ -21,7 +21,7 @@ React + TypeScript + Tailwind + shadcn/ui (Tauri WebView)
 crates/app   Tauri 2: commands, giám sát sidecar, keychain, cấu hình mô hình
    ├── crates/data ───► sidecar FastAPI (127.0.0.1, X-Sidecar-Token) ──► vnstock 6.x
    │     rate limiter 60 req/phút dùng chung, cache TTL, coalescing, SQLite (sqlx)
-   ├── crates/ai ─────► Anthropic Messages API (SSE, tool use, prompt caching)
+   ├── crates/ai ─────► OpenCode service cục bộ (phiên tạm, model + bối cảnh dữ liệu lấy sẵn)
    ├── crates/indicators  SMA, EMA, RSI, MACD, Bollinger, ATR, VWAP, Volume Profile
    └── crates/core    domain models, trait MarketDataProvider, lỗi chuẩn hoá
 ```
@@ -90,15 +90,15 @@ cd sidecar
 3. Mở ứng dụng → **Cài đặt → Nguồn dữ liệu thị trường**, dán khoá và bấm Lưu. Khoá được lưu trong **kho bảo mật của hệ điều hành** (Windows Credential Manager / macOS Keychain / Linux Secret Service) và chỉ truyền vào tiến trình sidecar qua biến môi trường. Thay đổi khoá hoặc chế độ dữ liệu sẽ tự khởi động lại sidecar.
    - Khi phát triển, có thể đặt khoá bằng biến môi trường thay cho keychain (`FHSC_API_KEY`, `SSI_API_KEY`, `SSI_API_SECRET`, `DNSE_API_KEY`, `DNSE_API_SECRET`, `TCBS_API_KEY`).
 
-## Cấu hình Claude AI
+## Cấu hình trợ lý AI (OpenCode)
 
-1. Tạo Anthropic API key tại [console.anthropic.com](https://console.anthropic.com).
-2. Mở **Cài đặt → Trợ lý AI (Claude)**, dán khoá và bấm Lưu (lưu keychain với tên `ANTHROPIC_API_KEY`; khi phát triển có thể dùng biến môi trường cùng tên).
-3. Chọn mô hình và bảng giá theo tác vụ trong [`config/models.toml`](config/models.toml):
-   - `analysis` (phân tích có cấu trúc), `chat` (hỏi đáp) và `quick` (tác vụ nhanh) — mỗi tác vụ có `model`, `max_tokens`; giá `input_per_mtok`, `output_per_mtok`, `cache_read_per_mtok`, `cache_write_per_mtok`.
+1. Cài đặt **OpenCode** và mở nó trên máy (hoặc chạy `opencode serve --service`). Ứng dụng đọc thông tin kết nối dịch vụ cục bộ từ `~/.local/state/opencode/service.json` (Windows: `%USERPROFILE%\.local\state\opencode\service.json`).
+2. Không cần khoá Anthropic API hay nhập khoá trong Cài đặt. Mô hình mặc định là model miễn phí `opencode/deepseek-v4.1-flash-free`; có thể đổi model và bảng giá theo tác vụ trong [`config/models.toml`](config/models.toml):
+   - `analysis` (phân tích có cấu trúc), `chat` (hỏi đáp) và `quick` (tác vụ nhanh) — mỗi tác vụ có `model` dạng `provider/model` của OpenCode, `max_tokens`; giá `input_per_mtok`, `output_per_mtok`, `cache_read_per_mtok`, `cache_write_per_mtok` (USD/1M token; model miễn phí đặt 0).
    - `default_daily_budget_usd` (mặc định 2.0 USD) và ngân sách ngày có thể chỉnh trong Cài đặt; đặt 0 để chặn mọi yêu cầu AI. Ngày được tính theo múi giờ Việt Nam (UTC+7). Khi dùng bản đóng gói, file này được bundle làm resource; có thể ghi đè đường dẫn bằng `VN_COPILOT_MODELS_CONFIG`.
-   - **Lưu ý**: ID mô hình trong file cấu hình phải là mô hình tài khoản Anthropic của bạn được phép dùng. Giá trong file chỉ dùng để ước tính chi phí.
-4. Cách hoạt động: `crates/ai` gọi Messages API qua SSE, dùng 7 công cụ dữ liệu (`get_quote`, `get_ohlcv`, `get_financials`, `get_indicators`, `get_news`, `get_market_breadth`, `get_foreign_flow`), luôn tính chỉ báo trong Rust rồi truyền số liệu đã tính cho Claude, đánh dấu prompt caching trên system prompt + khối ngữ cảnh dữ liệu, và ép công cụ `submit_analysis` để lấy JSON có cấu trúc. Mỗi lần chạy hiển thị mô hình, token và chi phí ước tính. Phân tích được lưu vào SQLite; hội thoại lưu trong bộ nhớ phiên làm việc.
+   - Giá trong file chỉ dùng để ước tính chi phí và áp ngân sách; model miễn phí có giá 0 nên chi phí ước tính bằng 0.
+3. Cách hoạt động: mỗi lần phân tích/trò chuyện, `crates/ai` tạo một phiên OpenCode tạm với **toàn bộ công cụ bị chặn** (`permissions: deny *`), gửi prompt gồm hướng dẫn hệ thống + khối bối cảnh dữ liệu đã lấy sẵn (báo giá, nến, chỉ báo tính bằng Rust, cơ bản, tin tức/sự kiện hoặc tổng quan thị trường), chờ phiên xong rồi đọc câu trả lời và token usage, sau đó xoá phiên. Phân tích yêu cầu JSON có cấu trúc, được kiểm tra và thử lại 1 lần nếu sai; chat trả lời text dựa trên bối cảnh + lịch sử. Usage lưu trong SQLite; phân tích lưu trong SQLite; hội thoại lưu trong bộ nhớ phiên làm việc.
+4. Hạn mức miễn phí: OpenCode có thể trả lỗi `provider.free-limit` (HTTP 429 kèm thời gian thử lại). Ứng dụng hiển thị rõ thông báo hết hạn mức và gợi ý thử lại sau hoặc đổi sang model khác trong `config/models.toml`.
 
 ## Đóng gói
 
@@ -124,7 +124,7 @@ npm test                   # Vitest: format, sparkline, treemap, lưu bố cục
 npm run build              # Vite production build
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace     # core, data (unit + mock sidecar), indicators, ai (mock Claude SSE), app
+cargo test --workspace     # core, data (unit + mock sidecar), indicators, ai (mock OpenCode HTTP API), app
 
 cd sidecar
 ..\sidecar\.venv\Scripts\python.exe -m pytest -q   # API FastAPI + mapper vnstock (mock)
@@ -136,7 +136,7 @@ CI ở [`.github/workflows/ci.yml`](.github/workflows/ci.yml) chạy: frontend (
 
 - Khoá API chỉ nằm trong kho bảo mật hệ điều hành (hoặc biến môi trường khi phát triển); không ghi log, không gửi về webview (chỉ trả trạng thái đã cấu hình).
 - Sidecar chỉ bind `127.0.0.1` và yêu cầu header `X-Sidecar-Token` ngẫu nhiên mỗi lần khởi động.
-- Ứng dụng không gửi dữ liệu cá nhân ra ngoài. Khi bạn chạy phân tích/trò chuyện AI, dữ liệu thị trường liên quan của mã được gửi tới Anthropic bằng khoá của bạn; truy vấn thị trường được gửi tới nguồn vnstock bạn chọn.
+- Ứng dụng không gửi dữ liệu cá nhân ra ngoài. Khi bạn chạy phân tích/trò chuyện AI, bối cảnh dữ liệu thị trường của mã được gửi tới dịch vụ OpenCode cục bộ (và nhà cung cấp model mà OpenCode cấu hình) để sinh câu trả lời; truy vấn thị trường được gửi tới nguồn vnstock bạn chọn.
 - Bộ nhớ cục bộ: SQLite trong thư mục app data (`vn-market-copilot.db`), giao diện lưu trong localStorage/`settings`.
 
 ## Phím tắt
@@ -156,7 +156,7 @@ crates/
   core/        kiểu dữ liệu domain, trait MarketDataProvider, CoreError
   data/        SidecarClient, rate limiter, cache TTL, coalescing, SQLite Store
   indicators/  SMA, EMA, RSI, MACD, Bollinger, ATR, VWAP, Volume Profile
-  ai/          Claude SSE client, tool use, prompt caching, ngân sách, phân tích
+  ai/          OpenCode client, JSON analysis + retry, ngân sách, chat
   app/         Tauri 2: main, commands, ai_commands, supervisor, keychain, state
 src/           React + TypeScript: views, components, hooks, store, lib
 sidecar/       FastAPI + vnstock v6 provider + demo provider + pytest
@@ -167,5 +167,5 @@ docs/PLAN.md   kế hoạch & quyết định thiết kế
 
 ## Giới hạn đã biết
 
-- Chưa kiểm thử trực tiếp với khoá nguồn vnstock thật hoặc khoá Anthropic thật trong quá trình phát triển này; các luồng đó được kiểm thử bằng mock/wiremock (sidecar FastAPI test client, mock Claude SSE) và chế độ Demo.
+- Chưa kiểm thử trực tiếp với khoá nguồn vnstock thật trong quá trình phát triển này; các luồng dữ liệu được kiểm thử bằng mock/wiremock (sidecar FastAPI test client) và chế độ Demo. Kết nối OpenCode được kiểm thử bằng wiremock; model miễn phí của OpenCode có hạn mức sử dụng riêng và có thể trả lỗi 429 (ứng dụng hiển thị thông báo rõ).
 - Ứng dụng không đặt lệnh, không có tài khoản người dùng, không telemetry, không đồng bộ đám mây.

@@ -5,8 +5,9 @@ Date: 2026-12-18
 ## Intent
 
 Local-first desktop app for tracking the Vietnamese stock market in (near) real time and
-analysing it with Claude. Everything runs on the user's machine; API keys live in the OS
-keychain and are only sent to their own provider (Anthropic, or the sidecar over localhost).
+analysing it with the local OpenCode service. Everything runs on the user's machine; data
+source API keys live in the OS keychain and are only sent to the sidecar over localhost, and
+AI requests go through the OpenCode service already running locally.
 
 ## Architecture
 
@@ -19,7 +20,7 @@ crates/app  (Tauri 2 shell, commands, sidecar supervisor, keychain, quote poller
         ├── crates/data ──────┼──► sidecar FastAPI (localhost, token-auth) ──► vnstock 6.x
         │   rate limiter,     │                                             (fhsc / ssi / dnse / tcbs)
         │   TTL cache, SQLite │
-        ├── crates/ai ────────┴──► Anthropic Messages API (SSE, tools, prompt cache)
+        ├── crates/ai ────────┴──► OpenCode local service HTTP API (session, tools denied)
         ├── crates/indicators (SMA/EMA/RSI/MACD/Bollinger/ATR/VWAP/Volume Profile)
         └── crates/core (domain types, MarketDataProvider trait, errors)
 ```
@@ -45,14 +46,17 @@ crates/app  (Tauri 2 shell, commands, sidecar supervisor, keychain, quote poller
   - use corporate events as the real-mode stand-in for news (clearly labelled),
   - provide a **demo provider** (`VN_COPILOT_DEMO=1`) whose data is labelled `demo` in
     every envelope and in the UI. Real mode is the default once source keys exist.
-- **Claude**: Messages API over SSE. Tool use drives data access (`get_quote`, `get_ohlcv`,
-  `get_financials`, `get_indicators`, `get_news`, `get_market_breadth`,
-  `get_foreign_flow`). Indicators are always computed in Rust and passed as pre-computed
-  numbers. Structured analysis is obtained through a forced-at-the-end `submit_analysis`
-  tool whose input schema is the analysis JSON schema. Prompt caching breakpoints sit on
-  the system prompt and the pre-computed data context block. Models/pricing per task live
-  in `config/models.toml` (quick label + alert → Haiku 5.5; analysis + chat → Sonnet 5.5).
-  Daily USD budget is enforced server-side against a SQLite ledger.
+- **AI via local OpenCode service**: free OpenCode models only run through OpenCode itself,
+  so `crates/ai` bridges to the running local service discovered from
+  `~/.local/state/opencode/service.json`. Each analysis/chat call creates a throwaway
+  session with all tool permissions denied, sends a prompt with pre-computed market data
+  context (indicators always computed in Rust), waits until idle, reads the assistant reply
+  and token usage, and deletes the session. Analysis asks for JSON matching the
+  `AnalysisResult` schema; output is validated and retried once on invalid JSON. Chat
+  returns text using context + history. Models/pricing per task live in
+  `config/models.toml` (default free `opencode/deepseek-v4.1-flash-free`, price 0), with a
+  daily USD budget enforced against a SQLite ledger; `provider.free-limit` / 429 errors are
+  surfaced clearly.
 
 ## MVP scope
 
@@ -60,8 +64,8 @@ crates/app  (Tauri 2 shell, commands, sidecar supervisor, keychain, quote poller
    treemap, top gainers/losers.
 2. Watchlist realtime: price, %, volume, mini sparkline, green/red flash on ticks.
 3. Symbol detail: candlestick + volume + indicators, order book, fundamentals, news/events.
-4. AI analyst: "Phân tích mã này" (structured streaming result), context-aware chat,
-   tool activity, token cost per run, daily budget, disclaimer everywhere.
+4. AI analyst: "Phân tích mã này" (structured JSON result), context-aware chat,
+   token/cost estimate per run, daily budget, disclaimer everywhere.
 5. Command palette (Ctrl+K), shortcuts, drag-and-drop persisted panel layouts.
 
 ## Non-goals
@@ -74,14 +78,15 @@ crates/app  (Tauri 2 shell, commands, sidecar supervisor, keychain, quote poller
 1. Sidecar (vnstock v6 + demo provider) + Rust `core`/`data` client, rate limiter, cache, store.
 2. Tauri shell + UI skeleton + watchlist realtime.
 3. Symbol detail + Rust indicators.
-4. Claude integration (streaming, tools, structured output, budget).
+4. AI integration via OpenCode local server bridge (structured output, chat, budget).
 5. Market overview (trending panels, heatmap, breadth, foreign flow).
 6. Polish: command palette, shortcuts, layouts, settings, CI, README.
 
 ## Security & privacy
 
-- API keys only in OS keychain (keyring); passed to sidecar via process env only; never
-  logged, never returned to the webview (masked status only).
+- Data-source API keys live only in the OS keychain (keyring) and go to the sidecar via
+  process env only; never logged, never returned to the webview (masked status only).
 - Sidecar binds 127.0.0.1, requires a random per-launch `X-Sidecar-Token`.
-- No personal data leaves the machine except the prompt data sent to Anthropic when the
-  user runs an AI action, and market queries to the user's chosen vnstock source.
+- No personal data leaves the machine except the prompt context sent through the local
+  OpenCode service to its configured model provider when the user runs an AI action, and
+  market queries to the user's chosen vnstock source.

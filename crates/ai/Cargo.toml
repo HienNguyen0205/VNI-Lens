@@ -9,7 +9,6 @@ vni-copilot-core = { path = "../core" }
 vni-copilot-data = { path = "../data" }
 vni-copilot-indicators = { path = "../indicators" }
 chrono.workspace = true
-futures-util.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true

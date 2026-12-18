@@ -575,7 +575,7 @@ mod tests {
                     id: format!("id-{i}"),
                     symbol: sym.to_string(),
                     kind: kind.to_string(),
-                    model: "claude-sonnet-5-5".into(),
+                    model: "opencode/deepseek-v4.1-flash-free".into(),
                     result_json: serde_json::json!({"trend": "up", "n": i}),
                     input_tokens: 100,
                     output_tokens: 50,
@@ -601,7 +601,7 @@ mod tests {
         let store = memory().await;
         let now = Utc::now();
         let rec = |purpose: &str, created_at: DateTime<Utc>, cost: f64| UsageRecord {
-            model: "claude-haiku-5-5".into(),
+            model: "opencode/deepseek-v4.1-flash-free".into(),
             purpose: purpose.into(),
             input_tokens: 1000,
             output_tokens: 200,

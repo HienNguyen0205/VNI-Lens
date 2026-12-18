@@ -1,7 +1,7 @@
 """Deterministic simulated market data (demo mode).
 
 Every envelope produced here carries ``meta.demo = true`` and ``meta.source = "demo"`` so
-the UI and Claude always know the numbers are synthetic. The generator is seeded per
+the UI and AI always know the numbers are synthetic. The generator is seeded per
 symbol so histories are stable across restarts while live quotes random-walk on each poll.
 """
 

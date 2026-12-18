@@ -1,6 +1,6 @@
-//! Data tools exposed to Claude and the pre-computed data context blocks.
-//! Every number comes from the active [`MarketDataProvider`]; indicators are
-//! computed in Rust by `vni-copilot-indicators`.
+//! Pre-computed market data context blocks for the AI analyst and the provider
+//! calls behind them. Every number comes from the active [`MarketDataProvider`];
+//! indicators are computed in Rust by `vni-copilot-indicators`.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -10,116 +10,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use vni_copilot_core::MarketDataProvider;
 use vni_copilot_indicators::build_bundle;
-
-use crate::client::ToolDef;
-
-pub const DATA_TOOL_NAMES: [&str; 7] = [
-    "get_quote",
-    "get_ohlcv",
-    "get_financials",
-    "get_indicators",
-    "get_news",
-    "get_market_breadth",
-    "get_foreign_flow",
-];
-
-fn symbol_schema() -> Value {
-    json!({
-        "type": "string",
-        "description": "Mã chứng khoán Việt Nam (chữ và số, tối đa 16 ký tự), ví dụ VCB, FPT, HPG, hoặc chỉ số VNINDEX."
-    })
-}
-
-fn interval_schema() -> Value {
-    json!({
-        "type": "string",
-        "enum": ["1D", "1W"],
-        "description": "Khung thời gian: 1D = ngày (mặc định), 1W = tuần."
-    })
-}
-
-pub fn data_tool_defs() -> Vec<ToolDef> {
-    let def = |name: &str, description: &str, input_schema: Value| ToolDef {
-        name: name.to_string(),
-        description: description.to_string(),
-        input_schema,
-    };
-    vec![
-        def(
-            "get_quote",
-            "Lấy báo giá gần nhất (giá, thay đổi %, khối lượng, giá trị khớp, giá mở/cao/thấp/tham chiếu/trần/sàn) cho một hoặc nhiều mã.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "symbols": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "minItems": 1,
-                        "maxItems": 20,
-                        "description": "Danh sách mã cần lấy báo giá."
-                    }
-                },
-                "required": ["symbols"]
-            }),
-        ),
-        def(
-            "get_ohlcv",
-            "Lấy dữ liệu nến OHLCV (thời gian Unix giây UTC, open, high, low, close, volume). Giá cổ phiếu theo VND, chỉ số theo điểm.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "symbol": symbol_schema(),
-                    "interval": interval_schema(),
-                    "limit": {"type": "integer", "minimum": 1, "maximum": 200, "description": "Số nến gần nhất (mặc định 60)."}
-                },
-                "required": ["symbol"]
-            }),
-        ),
-        def(
-            "get_financials",
-            "Lấy dữ liệu cơ bản: định giá (P/E, P/B, P/S, EPS), khả năng sinh lời (ROE, ROA), biên lợi nhuận, tăng trưởng doanh thu/lợi nhuận, vốn hoá và lịch sử theo kỳ.",
-            json!({
-                "type": "object",
-                "properties": {"symbol": symbol_schema()},
-                "required": ["symbol"]
-            }),
-        ),
-        def(
-            "get_indicators",
-            "Lấy bộ chỉ báo kỹ thuật đã được hệ thống tính sẵn bằng Rust trên 200 nến gần nhất: SMA20/50, EMA20, RSI14, MACD 12/26/9, Bollinger 20/2, ATR14, VWAP theo ngày và volume profile (POC, vùng giá trị 70%). Luôn dùng công cụ này thay vì tự tính chỉ báo.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "symbol": symbol_schema(),
-                    "interval": interval_schema()
-                },
-                "required": ["symbol"]
-            }),
-        ),
-        def(
-            "get_news",
-            "Lấy tin tức hoặc sự kiện doanh nghiệp gần nhất của mã (kind='news' là tin, kind='event' là sự kiện như đại hội/cổ tức/phát hành).",
-            json!({
-                "type": "object",
-                "properties": {
-                    "symbol": symbol_schema(),
-                    "limit": {"type": "integer", "minimum": 1, "maximum": 20, "description": "Số mục tối đa (mặc định 8)."}
-                },
-                "required": ["symbol"]
-            }),
-        ),
-        def(
-            "get_market_breadth",
-            "Lấy độ rộng toàn thị trường: số mã tăng / giảm / đứng giá và số mã tăng trần / giảm sàn.",
-            json!({"type": "object", "properties": {}}),
-        ),
-        def(
-            "get_foreign_flow",
-            "Lấy diễn biến khối ngoại: tổng giá trị mua/bán/ròng, các điểm theo thời gian và top mã được mua/bán ròng nhiều nhất.",
-            json!({"type": "object", "properties": {}}),
-        ),
-    ]
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -134,7 +24,7 @@ pub struct ToolTrace {
 pub struct ToolOutcome {
     pub ok: bool,
     pub summary: String,
-    /// JSON string passed back to Claude as the tool_result content.
+    /// JSON string included in the context block.
     pub content: String,
     pub trace: ToolTrace,
 }
@@ -233,7 +123,7 @@ impl MarketTools {
         Self { provider }
     }
 
-    /// Execute a data tool. Failures become `ok = false` outcomes so Claude can recover.
+    /// Run a data tool for context building. Failures become `ok = false` outcomes.
     pub async fn execute(&self, name: &str, args: &Value) -> ToolOutcome {
         match self.run(name, args).await {
             Ok((summary, value)) => ToolOutcome {
@@ -772,22 +662,6 @@ mod tests {
 
     fn tools() -> MarketTools {
         MarketTools::new(Arc::new(FakeProvider))
-    }
-
-    #[test]
-    fn tool_definitions_cover_the_seven_required_tools() {
-        let defs = data_tool_defs();
-        let names: Vec<&str> = defs.iter().map(|d| d.name.as_str()).collect();
-        assert_eq!(names, DATA_TOOL_NAMES);
-        for def in &defs {
-            assert!(!def.description.is_empty());
-            assert_eq!(def.input_schema["type"], "object");
-        }
-        assert!(defs[0].input_schema["required"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|v| v == "symbols"));
     }
 
     #[test]

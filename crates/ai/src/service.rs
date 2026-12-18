@@ -1,5 +1,5 @@
-//! AI service: structured symbol analysis, context-aware chat with tool use,
-//! daily budget enforcement and usage accounting.
+//! AI service: structured symbol analysis, context-aware chat with pre-computed
+//! data, daily budget enforcement and usage accounting via the local OpenCode service.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -8,25 +8,19 @@ use std::time::Instant;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::Value;
 use vni_copilot_core::{CoreError, MarketDataProvider};
 use vni_copilot_data::{AnalysisRecord, Store, UsageRecord, UsageSummary};
 
-use crate::client::{
-    base_url_from_env, ApiMessage, ClaudeClient, ContentBlock, StreamRequest, ToolChoice, ToolDef,
-    Usage,
-};
 use crate::config::{estimate_cost_usd, vn_day_start_utc, ModelsConfig, TaskModel};
+use crate::opencode::{OpenCodeClient, OpenCodeConnection, Usage};
 use crate::tools::{
-    build_market_context, build_symbol_context, data_tool_defs, ContextSnapshot, MarketTools,
-    ToolTrace,
+    build_market_context, build_symbol_context, ContextSnapshot, MarketTools, ToolTrace,
 };
 
 pub const DISCLAIMER: &str = "Thông tin mang tính tham khảo, không phải khuyến nghị đầu tư.";
-pub const SUBMIT_ANALYSIS_TOOL: &str = "submit_analysis";
 
-const MAX_TOOL_ROUNDS: usize = 6;
-const MAX_TOOL_CALLS_PER_RUN: usize = 16;
+const MAX_ANALYSIS_ATTEMPTS: usize = 2;
 const MAX_CHAT_MESSAGES: usize = 24;
 const MAX_CHAT_CHARS: usize = 8_000;
 const MAX_BUDGET_USD: f64 = 1000.0;
@@ -36,11 +30,13 @@ const SYSTEM_PROMPT: &str = "\
 Bạn là trợ lý phân tích thị trường chứng khoán Việt Nam trong ứng dụng VN Market Copilot.
 
 Nguyên tắc bắt buộc:
-- Chỉ dùng số liệu từ bối cảnh dữ liệu được cung cấp hoặc từ các công cụ (get_quote, get_ohlcv, get_financials, get_indicators, get_news, get_market_breadth, get_foreign_flow). Không bịa số liệu, không tự tính lại chỉ báo kỹ thuật — luôn lấy chỉ báo đã tính sẵn từ get_indicators.
+- Chỉ dùng số liệu từ BỐI CẢNH DỮ LIỆU được cung cấp kèm theo. Không bịa số liệu, không tự tính lại chỉ báo kỹ thuật — chỉ báo đã được hệ thống tính sẵn bằng Rust.
 - Nêu rõ nguồn dữ liệu và thời điểm lấy dữ liệu (trường meta: source, fetchedAt, stale, demo). Nếu dữ liệu cũ (stale), thiếu, hoặc là dữ liệu demo mô phỏng thì phải nói rõ.
 - Giá cổ phiếu theo VND (ví dụ 93200); chỉ số theo điểm. Giá trị giao dịch có thể diễn đạt bằng tỷ đồng.
 - Trả lời bằng tiếng Việt, ngắn gọn, có cấu trúc, dễ đọc. Không đưa ra lời khuyên mua/bán chắc chắn; mọi nội dung chỉ mang tính tham khảo và \"không phải khuyến nghị đầu tư\".
-- Khi công cụ báo lỗi hoặc thiếu dữ liệu, hãy nói rõ dữ liệu nào không lấy được thay vì suy đoán.";
+- Khi dữ liệu thiếu hoặc không có trong bối cảnh, hãy nói rõ dữ liệu nào không có thay vì suy đoán.";
+
+const ANALYSIS_RETRY_NOTE: &str = "Lần trả lời trước không phải JSON hợp lệ theo cấu trúc yêu cầu. Hãy trả lời lại CHỈ bằng một đối tượng JSON hợp lệ theo đúng cấu trúc trên, không thêm chữ nào ngoài JSON.";
 
 // ---------------------------------------------------------------------------- DTOs
 
@@ -161,8 +157,8 @@ pub struct Scenarios {
     pub bear: Scenario,
 }
 
-/// Structured analysis returned by the `submit_analysis` tool. Field names are
-/// snake_case to match the webview's `AnalysisResult` TypeScript type.
+/// Structured analysis returned as JSON by the model. Field names are snake_case
+/// to match the webview's `AnalysisResult` TypeScript type.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AnalysisResult {
     #[serde(default)]
@@ -185,84 +181,95 @@ pub struct AnalysisResult {
     pub data_timestamps: Option<BTreeMap<String, String>>,
 }
 
-// ---------------------------------------------------------------------------- prompts & schemas
+// ---------------------------------------------------------------------------- prompts & parsing
 
-fn system_blocks(context_text: &str) -> Vec<ContentBlock> {
-    vec![
-        ContentBlock::cached_text(SYSTEM_PROMPT),
-        ContentBlock::cached_text(context_text),
-    ]
-}
-
-fn analysis_instruction(symbol: &str) -> String {
+fn analysis_prompt(symbol: &str, context_text: &str) -> String {
     format!(
-        "Hãy phân tích mã {symbol} dựa trên bối cảnh dữ liệu trong system prompt. Bạn có thể gọi thêm công cụ dữ liệu nếu cần (ví dụ nến tuần 1W, độ rộng thị trường, khối ngoại, tin tức).\n\
-         Khi đã đủ thông tin, BẮT BUỘC gọi công cụ `{SUBMIT_ANALYSIS_TOOL}` với kết quả có cấu trúc: trend (short_term, medium_term, summary), support_resistance (supports, resistances), scenarios (bull, base, bear — mỗi kịch bản có name, thesis, target, invalidation, probability), confidence (0..1), key_risks, disclaimer=\"{DISCLAIMER}\". Không cần viết phân tích dài ngoài lời gọi `{SUBMIT_ANALYSIS_TOOL}`."
+        "{SYSTEM_PROMPT}\n\n{context_text}\n## NHIỆM VỤ\nPhân tích mã {symbol} dựa trên bối cảnh dữ liệu ở trên và trả lời CHỈ bằng một đối tượng JSON hợp lệ (không bọc markdown, không thêm chữ ngoài JSON) theo cấu trúc:\n{{\n  \"symbol\": \"{symbol}\",\n  \"trend\": {{\"short_term\": \"...\", \"medium_term\": \"...\", \"summary\": \"...\"}},\n  \"support_resistance\": {{\"supports\": [so], \"resistances\": [so]}},\n  \"scenarios\": {{\n    \"bull\": {{\"name\": \"...\", \"thesis\": \"...\", \"target\": \"...\", \"invalidation\": \"...\", \"probability\": 0..100}},\n    \"base\": {{\"name\": \"...\", \"thesis\": \"...\", \"target\": \"...\", \"invalidation\": \"...\", \"probability\": 0..100}},\n    \"bear\": {{\"name\": \"...\", \"thesis\": \"...\", \"target\": \"...\", \"invalidation\": \"...\", \"probability\": 0..100}}\n  }},\n  \"confidence\": 0..1,\n  \"key_risks\": [\"...\"],\n  \"disclaimer\": \"{DISCLAIMER}\"\n}}\nYêu cầu: mức hỗ trợ/kháng cự là số (VND hoặc điểm); mỗi kịch bản tăng (bull), cơ sở (base), giảm (bear) phải có name, thesis, target, invalidation; confidence trong khoảng 0..1; chỉ dùng số liệu có trong bối cảnh và nêu rõ dữ liệu thiếu nếu có."
     )
 }
 
-fn scenario_schema() -> Value {
-    json!({
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-            "name": {"type": "string", "description": "Tên kịch bản"},
-            "thesis": {"type": "string", "description": "Luận điểm chính của kịch bản"},
-            "target": {"type": "string", "description": "Vùng mục tiêu giá (VND) hoặc mô tả mục tiêu"},
-            "invalidation": {"type": "string", "description": "Điều kiện vô hiệu hoá kịch bản"},
-            "probability": {"type": "number", "minimum": 0, "maximum": 100, "description": "Xác suất ước lượng (%)"}
-        },
-        "required": ["name", "thesis", "target", "invalidation"]
-    })
+fn retry_prompt(base: &str) -> String {
+    format!("{base}\n\n{ANALYSIS_RETRY_NOTE}")
 }
 
-pub fn submit_analysis_tool() -> ToolDef {
-    ToolDef {
-        name: SUBMIT_ANALYSIS_TOOL.to_string(),
-        description: "Gửi kết quả phân tích có cấu trúc cho mã đang phân tích. Chỉ gọi đúng một lần khi đã đủ thông tin.".to_string(),
-        input_schema: json!({
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-                "symbol": {"type": "string", "description": "Mã đang phân tích"},
-                "trend": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "properties": {
-                        "short_term": {"type": "string", "description": "Xu hướng ngắn hạn"},
-                        "medium_term": {"type": "string", "description": "Xu hướng trung hạn"},
-                        "summary": {"type": "string", "description": "Tóm tắt xu hướng"}
-                    },
-                    "required": ["short_term", "medium_term", "summary"]
-                },
-                "support_resistance": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "properties": {
-                        "supports": {"type": "array", "items": {"type": "number"}, "description": "Các mức hỗ trợ (VND hoặc điểm)"},
-                        "resistances": {"type": "array", "items": {"type": "number"}, "description": "Các mức kháng cự (VND hoặc điểm)"}
-                    },
-                    "required": ["supports", "resistances"]
-                },
-                "scenarios": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "properties": {
-                        "bull": scenario_schema(),
-                        "base": scenario_schema(),
-                        "bear": scenario_schema()
-                    },
-                    "required": ["bull", "base", "bear"]
-                },
-                "confidence": {"type": "number", "minimum": 0, "maximum": 1, "description": "Độ tin cậy 0..1"},
-                "key_risks": {"type": "array", "items": {"type": "string"}, "description": "Các rủi ro chính"},
-                "data_used": {"type": "array", "items": {"type": "string"}},
-                "missing_data": {"type": "array", "items": {"type": "string"}},
-                "disclaimer": {"type": "string", "description": format!("Ghi rõ: {DISCLAIMER}")}
-            },
-            "required": ["symbol", "trend", "support_resistance", "scenarios", "confidence", "key_risks", "disclaimer"]
-        }),
+fn chat_prompt(history: &[ChatMessageInput], context_text: &str) -> String {
+    let mut prompt = format!("{SYSTEM_PROMPT}\n\n{context_text}\n\n## LỊCH SỬ HỘI THOẠI\n");
+    for msg in history {
+        let role = if msg.role == "user" {
+            "Người dùng"
+        } else {
+            "Trợ lý"
+        };
+        prompt.push_str(&format!("{role}: {}\n", msg.content));
     }
+    prompt.push_str("\nHãy trả lời tin nhắn mới nhất của người dùng bằng tiếng Việt, ngắn gọn, có cấu trúc, chỉ dựa trên bối cảnh dữ liệu ở trên và lịch sử hội thoại. Nếu thiếu dữ liệu hoặc dữ liệu là demo/stale, nói rõ.");
+    prompt
+}
+
+fn extract_json_object(raw: &str) -> Result<Value, CoreError> {
+    let trimmed = raw.trim();
+    if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
+        if value.is_object() {
+            return Ok(value);
+        }
+    }
+    let start = trimmed
+        .find('{')
+        .ok_or_else(|| CoreError::Parse("Phản hồi không chứa đối tượng JSON.".into()))?;
+    let end = trimmed
+        .rfind('}')
+        .filter(|end| *end > start)
+        .ok_or_else(|| CoreError::Parse("Phản hồi không chứa đối tượng JSON hợp lệ.".into()))?;
+    let value: Value = serde_json::from_str(&trimmed[start..=end])
+        .map_err(|e| CoreError::Parse(format!("Không đọc được JSON từ phản hồi: {e}")))?;
+    if !value.is_object() {
+        return Err(CoreError::Parse(
+            "Phản hồi không phải đối tượng JSON.".into(),
+        ));
+    }
+    Ok(value)
+}
+
+fn parse_analysis(raw: &str) -> Result<AnalysisResult, CoreError> {
+    let value = extract_json_object(raw)?;
+    let result: AnalysisResult = serde_json::from_value(value).map_err(|e| {
+        CoreError::Parse(format!("Kết quả phân tích JSON không đúng cấu trúc: {e}"))
+    })?;
+    validate_analysis(&result)?;
+    Ok(result)
+}
+
+fn validate_analysis(result: &AnalysisResult) -> Result<(), CoreError> {
+    if result.trend.short_term.trim().is_empty()
+        || result.trend.medium_term.trim().is_empty()
+        || result.trend.summary.trim().is_empty()
+    {
+        return Err(CoreError::Parse(
+            "Kết quả phân tích thiếu nhận định xu hướng (short_term, medium_term, summary).".into(),
+        ));
+    }
+    if !result.confidence.is_finite() {
+        return Err(CoreError::Parse(
+            "Độ tin cậy phân tích không hợp lệ.".into(),
+        ));
+    }
+    for (label, scenario) in [
+        ("bull", &result.scenarios.bull),
+        ("base", &result.scenarios.base),
+        ("bear", &result.scenarios.bear),
+    ] {
+        if scenario.name.trim().is_empty()
+            || scenario.thesis.trim().is_empty()
+            || scenario.target.trim().is_empty()
+            || scenario.invalidation.trim().is_empty()
+        {
+            return Err(CoreError::Parse(format!(
+                "Kịch bản {label} thiếu name/thesis/target/invalidation."
+            )));
+        }
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------- service
@@ -271,7 +278,7 @@ pub struct AiService {
     config_path: PathBuf,
     provider: Option<Arc<dyn MarketDataProvider>>,
     store: Store,
-    base_url: Option<String>,
+    connection: Option<OpenCodeConnection>,
 }
 
 impl AiService {
@@ -284,14 +291,22 @@ impl AiService {
             config_path,
             provider,
             store,
-            base_url: None,
+            connection: None,
         }
     }
 
-    /// Override the Anthropic API base URL (tests / proxies).
-    pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
-        self.base_url = Some(base_url.into());
+    /// Override the discovered OpenCode service connection (tests / custom setups).
+    pub fn with_connection(mut self, connection: OpenCodeConnection) -> Self {
+        self.connection = Some(connection);
         self
+    }
+
+    fn connect(&self) -> Result<OpenCodeClient, CoreError> {
+        let connection = match &self.connection {
+            Some(connection) => connection.clone(),
+            None => OpenCodeConnection::discover()?,
+        };
+        OpenCodeClient::new(connection)
     }
 
     fn load_config(&self) -> Result<ModelsConfig, CoreError> {
@@ -302,11 +317,6 @@ impl AiService {
         self.provider.clone().ok_or_else(|| {
             CoreError::Transport("dịch vụ dữ liệu (sidecar) chưa sẵn sàng cho trợ lý AI".into())
         })
-    }
-
-    fn client(&self, api_key: &str) -> Result<ClaudeClient, CoreError> {
-        let base = self.base_url.clone().unwrap_or_else(base_url_from_env);
-        ClaudeClient::new(base, api_key)
     }
 
     async fn daily_limit(&self) -> Result<f64, CoreError> {
@@ -327,7 +337,7 @@ impl AiService {
         self.store.usage_since(vn_day_start_utc(Utc::now())).await
     }
 
-    pub async fn status(&self, configured: bool) -> AiStatus {
+    pub async fn status(&self) -> AiStatus {
         let (config, config_error) = match self.load_config() {
             Ok(c) => (Some(c), None),
             Err(err) => (None, Some(err.user_message())),
@@ -362,10 +372,18 @@ impl AiService {
             .and_then(|raw| raw.trim().parse::<f64>().ok())
             .filter(|v| v.is_finite() && *v >= 0.0);
         let daily_limit_usd = setting_limit.unwrap_or(fallback_limit);
-        let (usage, provider_error) = match self.usage_today().await {
+        let (configured, connection_error) = match self.connect() {
+            Ok(client) => match client.health().await {
+                Ok(()) => (true, None),
+                Err(err) => (false, Some(err.user_message())),
+            },
+            Err(err) => (false, Some(err.user_message())),
+        };
+        let (usage, usage_error) = match self.usage_today().await {
             Ok(u) => (u, None),
             Err(err) => (UsageSummary::default(), Some(err.user_message())),
         };
+        let provider_error = connection_error.or(usage_error);
         let spent_today_usd = usage.cost_usd;
         let remaining_usd = (daily_limit_usd - spent_today_usd).max(0.0);
         AiStatus {
@@ -446,19 +464,18 @@ impl AiService {
         }
     }
 
-    /// Run a structured analysis for `symbol`: pre-computed context block, tool loop,
-    /// forced `submit_analysis` tool, provenance/disclaimer normalization, persistence.
+    /// Run a structured analysis for `symbol` with pre-computed context: ask OpenCode
+    /// for JSON, retry once on invalid output, normalize provenance/disclaimer, persist.
     pub async fn analyze_symbol<F: FnMut(AiEvent) + Send>(
         &self,
         symbol: &str,
-        api_key: &str,
-        mut on_event: F,
+        _on_event: F,
     ) -> Result<AnalysisRecord, CoreError> {
         let symbol = clean_symbol(symbol)?;
         let started = Instant::now();
         let config = self.load_config()?;
         let task = config.task("analysis")?.clone();
-        let client = self.client(api_key)?;
+        let client = self.connect()?;
         let limit = self.daily_limit().await?;
         let tools = MarketTools::new(self.provider()?);
 
@@ -471,132 +488,60 @@ impl AiService {
             )));
         }
 
-        let mut tool_defs = data_tool_defs();
-        tool_defs.push(submit_analysis_tool());
-        let system = system_blocks(&context.text);
-        let mut messages = vec![ApiMessage::user_text(analysis_instruction(&symbol))];
+        let base_prompt = analysis_prompt(&symbol, &context.text);
         let mut totals = Usage::default();
         let mut total_cost = 0.0f64;
-        let mut traces: Vec<ToolTrace> = Vec::new();
         let mut parsed: Option<AnalysisResult> = None;
+        let mut last_parse_error: Option<CoreError> = None;
 
-        for _round in 1..=MAX_TOOL_ROUNDS {
+        for attempt in 0..MAX_ANALYSIS_ATTEMPTS {
             self.check_budget(limit).await?;
-            let mut req = StreamRequest::new(task.model.clone(), task.max_tokens);
-            req.system = system.clone();
-            req.messages = messages.clone();
-            req.tools = tool_defs.clone();
-            req.tool_choice = Some(ToolChoice::Auto);
-            let result = client
-                .stream_message(&req, &mut |delta| {
-                    on_event(AiEvent::Text {
-                        text: delta.to_string(),
-                    })
-                })
-                .await?;
+            let prompt = if attempt == 0 {
+                base_prompt.clone()
+            } else {
+                retry_prompt(&base_prompt)
+            };
+            let reply = client.complete(&task.model, &prompt).await?;
             self.record_response(
                 &task,
                 "analysis",
-                &result.usage,
+                &reply.usage,
                 &mut totals,
                 &mut total_cost,
             )
             .await?;
-
-            if let Some(call) = result
-                .tool_uses
-                .iter()
-                .find(|t| t.name == SUBMIT_ANALYSIS_TOOL)
-            {
-                parsed = Some(parse_analysis(&call.input)?);
-                break;
-            }
-            if result.tool_uses.is_empty() {
-                if result.content.is_empty() {
+            match parse_analysis(&reply.text) {
+                Ok(result) => {
+                    parsed = Some(result);
                     break;
                 }
-                messages.push(ApiMessage {
-                    role: "assistant".into(),
-                    content: result.content,
-                });
-                messages.push(ApiMessage::user_text(format!(
-                    "Vui lòng gọi công cụ `{SUBMIT_ANALYSIS_TOOL}` để gửi kết quả phân tích {symbol} có cấu trúc."
-                )));
-                continue;
+                Err(err) => {
+                    tracing::warn!(
+                        symbol = %symbol,
+                        attempt = attempt + 1,
+                        error = %err,
+                        "OpenCode trả về kết quả phân tích không hợp lệ"
+                    );
+                    last_parse_error = Some(err);
+                }
             }
-            if result.content.is_empty() {
-                return Err(CoreError::Parse("Phản hồi Claude rỗng".into()));
-            }
-            if traces.len() + result.tool_uses.len() > MAX_TOOL_CALLS_PER_RUN {
-                return Err(CoreError::Other(
-                    "Trợ lý gọi quá nhiều công cụ trong một lượt phân tích.".into(),
-                ));
-            }
-            let mut result_blocks = Vec::with_capacity(result.tool_uses.len());
-            for call in &result.tool_uses {
-                let outcome = tools.execute(&call.name, &call.input).await;
-                on_event(AiEvent::Tool {
-                    name: outcome.trace.name.clone(),
-                    summary: outcome.trace.summary.clone(),
-                    ok: outcome.trace.ok,
-                });
-                traces.push(outcome.trace.clone());
-                result_blocks.push(ContentBlock::ToolResult {
-                    tool_use_id: call.id.clone(),
-                    content: outcome.content,
-                    is_error: if outcome.ok { None } else { Some(true) },
-                });
-            }
-            messages.push(ApiMessage {
-                role: "assistant".into(),
-                content: result.content,
-            });
-            messages.push(ApiMessage {
-                role: "user".into(),
-                content: result_blocks,
-            });
         }
 
-        if parsed.is_none() {
-            // Forced-at-the-end structured output.
-            self.check_budget(limit).await?;
-            messages.push(ApiMessage::user_text(format!(
-                "Hãy gọi công cụ `{SUBMIT_ANALYSIS_TOOL}` ngay với kết quả phân tích {symbol} đã có."
-            )));
-            let mut req = StreamRequest::new(task.model.clone(), task.max_tokens);
-            req.system = system.clone();
-            req.messages = messages;
-            req.tools = tool_defs;
-            req.tool_choice = Some(ToolChoice::Tool {
-                name: SUBMIT_ANALYSIS_TOOL.to_string(),
-            });
-            let result = client
-                .stream_message(&req, &mut |delta| {
-                    on_event(AiEvent::Text {
-                        text: delta.to_string(),
-                    })
-                })
-                .await?;
-            self.record_response(
-                &task,
-                "analysis",
-                &result.usage,
-                &mut totals,
-                &mut total_cost,
-            )
-            .await?;
-            let call = result
-                .tool_uses
-                .iter()
-                .find(|t| t.name == SUBMIT_ANALYSIS_TOOL)
-                .ok_or_else(|| {
-                    CoreError::Parse("Claude không trả về kết quả submit_analysis".into())
-                })?;
-            parsed = Some(parse_analysis(&call.input)?);
-        }
+        let mut result = match parsed {
+            Some(result) => result,
+            None => {
+                let detail = match last_parse_error {
+                    Some(CoreError::Parse(message)) => message,
+                    Some(other) => other.user_message(),
+                    None => "phản hồi rỗng".into(),
+                };
+                return Err(CoreError::Parse(format!(
+                    "OpenCode không trả về kết quả phân tích JSON hợp lệ sau {MAX_ANALYSIS_ATTEMPTS} lần thử: {detail}"
+                )));
+            }
+        };
 
         let finished = Utc::now();
-        let mut result = parsed.expect("parsed is set above");
         result.symbol = symbol.clone();
         result.as_of = finished.to_rfc3339();
         result.disclaimer = DISCLAIMER.to_string();
@@ -605,20 +550,8 @@ impl AiService {
         } else {
             0.0
         };
-        let mut data_used = context.used.clone();
-        for t in &traces {
-            if t.ok && !data_used.contains(&t.name) {
-                data_used.push(t.name.clone());
-            }
-        }
-        result.data_used = data_used;
-        let mut missing = context.missing.clone();
-        for t in &traces {
-            if !t.ok {
-                missing.push(format!("{}: {}", t.name, t.summary));
-            }
-        }
-        result.missing_data = missing;
+        result.data_used = context.used.clone();
+        result.missing_data = context.missing.clone();
         result.data_timestamps = Some(context.timestamps);
 
         let record = AnalysisRecord {
@@ -644,18 +577,17 @@ impl AiService {
         Ok(record)
     }
 
-    /// Context-aware chat with tool use. `symbol = None` means a general market conversation.
+    /// Context-aware chat using the pre-computed data context and conversation history.
     pub async fn chat<F: FnMut(AiEvent) + Send>(
         &self,
         symbol: Option<&str>,
         history: Vec<ChatMessageInput>,
-        api_key: &str,
-        mut on_event: F,
+        _on_event: F,
     ) -> Result<ChatResponse, CoreError> {
         let started = Instant::now();
         let config = self.load_config()?;
         let task = config.task("chat")?.clone();
-        let client = self.client(api_key)?;
+        let client = self.connect()?;
         let limit = self.daily_limit().await?;
         let symbol = match symbol.map(str::trim).filter(|s| !s.is_empty()) {
             Some(raw) => Some(clean_symbol(raw)?),
@@ -666,98 +598,33 @@ impl AiService {
         let context = self
             .context_for(&tools, symbol.as_deref(), Utc::now())
             .await;
-        let system = system_blocks(&context.text);
-        let tool_defs = data_tool_defs();
-        let mut messages: Vec<ApiMessage> = history
-            .into_iter()
-            .map(|m| ApiMessage {
-                role: m.role,
-                content: vec![ContentBlock::text(m.content)],
-            })
-            .collect();
+        self.check_budget(limit).await?;
+        let reply = client
+            .complete(&task.model, &chat_prompt(&history, &context.text))
+            .await?;
         let mut totals = Usage::default();
         let mut total_cost = 0.0f64;
-        let mut traces: Vec<ToolTrace> = Vec::new();
-
-        for round in 1..=MAX_TOOL_ROUNDS {
-            self.check_budget(limit).await?;
-            let mut req = StreamRequest::new(task.model.clone(), task.max_tokens);
-            req.system = system.clone();
-            req.messages = messages.clone();
-            req.tools = tool_defs.clone();
-            req.tool_choice = Some(if round == MAX_TOOL_ROUNDS {
-                ToolChoice::None
-            } else {
-                ToolChoice::Auto
-            });
-            let result = client
-                .stream_message(&req, &mut |delta| {
-                    on_event(AiEvent::Text {
-                        text: delta.to_string(),
-                    })
-                })
-                .await?;
-            self.record_response(&task, "chat", &result.usage, &mut totals, &mut total_cost)
-                .await?;
-
-            if result.tool_uses.is_empty() {
-                let reply = result.text.trim().to_string();
-                if reply.is_empty() {
-                    return Err(CoreError::Parse("Claude trả về câu trả lời rỗng".into()));
-                }
-                let meta = AiRunMeta {
-                    model: task.model.clone(),
-                    input_tokens: totals.input_tokens,
-                    output_tokens: totals.output_tokens,
-                    cache_read_tokens: totals.cache_read_input_tokens,
-                    cache_write_tokens: totals.cache_creation_input_tokens,
-                    cost_usd: total_cost,
-                    duration_ms: started.elapsed().as_millis() as u64,
-                };
-                return Ok(ChatResponse {
-                    reply,
-                    meta,
-                    tool_calls: traces,
-                });
-            }
-            if traces.len() + result.tool_uses.len() > MAX_TOOL_CALLS_PER_RUN {
-                return Err(CoreError::Other(
-                    "Trợ lý gọi quá nhiều công cụ trong một lượt. Vui lòng thử lại với câu hỏi cụ thể hơn.".into(),
-                ));
-            }
-            let mut result_blocks = Vec::with_capacity(result.tool_uses.len());
-            for call in &result.tool_uses {
-                let outcome = tools.execute(&call.name, &call.input).await;
-                on_event(AiEvent::Tool {
-                    name: outcome.trace.name.clone(),
-                    summary: outcome.trace.summary.clone(),
-                    ok: outcome.trace.ok,
-                });
-                traces.push(outcome.trace.clone());
-                result_blocks.push(ContentBlock::ToolResult {
-                    tool_use_id: call.id.clone(),
-                    content: outcome.content,
-                    is_error: if outcome.ok { None } else { Some(true) },
-                });
-            }
-            messages.push(ApiMessage {
-                role: "assistant".into(),
-                content: result.content,
-            });
-            messages.push(ApiMessage {
-                role: "user".into(),
-                content: result_blocks,
-            });
+        self.record_response(&task, "chat", &reply.usage, &mut totals, &mut total_cost)
+            .await?;
+        let reply_text = reply.text.trim().to_string();
+        if reply_text.is_empty() {
+            return Err(CoreError::Parse("OpenCode trả về câu trả lời rỗng".into()));
         }
-        Err(CoreError::Other(
-            "Trợ lý chưa hoàn tất câu trả lời. Vui lòng thử lại.".into(),
-        ))
+        let meta = AiRunMeta {
+            model: task.model.clone(),
+            input_tokens: totals.input_tokens,
+            output_tokens: totals.output_tokens,
+            cache_read_tokens: totals.cache_read_input_tokens,
+            cache_write_tokens: totals.cache_creation_input_tokens,
+            cost_usd: total_cost,
+            duration_ms: started.elapsed().as_millis() as u64,
+        };
+        Ok(ChatResponse {
+            reply: reply_text,
+            meta,
+            tool_calls: Vec::new(),
+        })
     }
-}
-
-fn parse_analysis(input: &Value) -> Result<AnalysisResult, CoreError> {
-    serde_json::from_value::<AnalysisResult>(input.clone())
-        .map_err(|e| CoreError::Parse(format!("Kết quả phân tích có cấu trúc không hợp lệ: {e}")))
 }
 
 fn clean_symbol(raw: &str) -> Result<String, CoreError> {
@@ -812,19 +679,16 @@ fn validate_chat_history(
 mod tests {
     use super::*;
     use crate::tools::test_support::FakeProvider;
+    use serde_json::json;
+    use std::collections::{HashMap, VecDeque};
     use std::path::Path;
-    use wiremock::matchers::{method, path};
+    use std::sync::Mutex;
+    use wiremock::matchers::any;
     use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
-    struct Scripted<F: Fn(&Request) -> String + Send + Sync>(F);
-
-    impl<F: Fn(&Request) -> String + Send + Sync> Respond for Scripted<F> {
-        fn respond(&self, request: &Request) -> ResponseTemplate {
-            ResponseTemplate::new(200)
-                .insert_header("content-type", "text/event-stream")
-                .set_body_string((self.0)(request))
-        }
-    }
+    const TEST_PASSWORD: &str = "test-secret";
+    const TEST_AUTH: &str = "Basic b3BlbmNvZGU6dGVzdC1zZWNyZXQ=";
+    const MODEL: &str = "opencode/deepseek-v4.1-flash-free";
 
     fn repo_config() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -838,64 +702,14 @@ mod tests {
         Store::connect("sqlite::memory:").await.unwrap()
     }
 
-    fn sse(events: &[Value]) -> String {
-        events
-            .iter()
-            .map(|e| {
-                format!(
-                    "event: {}\ndata: {}\n\n",
-                    e["type"].as_str().unwrap_or("x"),
-                    e
-                )
-            })
-            .collect()
-    }
-
-    /// Build a Messages API SSE body with optional text and one tool_use.
-    fn sse_response(
-        text: Option<&str>,
-        tool: Option<(&str, &str, Value)>,
-        usage: (u64, u64, u64, u64),
-    ) -> String {
-        let (input, output, cache_read, cache_write) = usage;
-        let mut events = vec![json!({
-            "type": "message_start",
-            "message": {"id": "msg_test", "type": "message", "role": "assistant", "content": [], "model": "claude-sonnet-5-5", "stop_reason": null,
-                "usage": {"input_tokens": input, "output_tokens": 0, "cache_read_input_tokens": cache_read, "cache_creation_input_tokens": cache_write}}
-        })];
-        let mut idx = 0usize;
-        if let Some(t) = text {
-            events.push(json!({"type": "content_block_start", "index": idx, "content_block": {"type": "text", "text": ""}}));
-            events.push(json!({"type": "content_block_delta", "index": idx, "delta": {"type": "text_delta", "text": t}}));
-            events.push(json!({"type": "content_block_stop", "index": idx}));
-            idx += 1;
-        }
-        if let Some((id, name, input)) = &tool {
-            events.push(json!({"type": "content_block_start", "index": idx, "content_block": {"type": "tool_use", "id": id, "name": name, "input": {}}}));
-            let raw = input.to_string();
-            // Split partial JSON across two deltas like the real API.
-            let mid = raw.len() / 2;
-            let mid = (0..=mid)
-                .rev()
-                .find(|i| raw.is_char_boundary(*i))
-                .unwrap_or(0);
-            events.push(json!({"type": "content_block_delta", "index": idx, "delta": {"type": "input_json_delta", "partial_json": &raw[..mid]}}));
-            events.push(json!({"type": "content_block_delta", "index": idx, "delta": {"type": "input_json_delta", "partial_json": &raw[mid..]}}));
-            events.push(json!({"type": "content_block_stop", "index": idx}));
-        }
-        events.push(json!({
-            "type": "message_delta",
-            "delta": {"stop_reason": if tool.is_some() { "tool_use" } else { "end_turn" }, "stop_sequence": null},
-            "usage": {"output_tokens": output}
-        }));
-        events.push(json!({"type": "message_stop"}));
-        sse(&events)
-    }
-
-    fn submit_input(symbol: &str) -> Value {
+    fn analysis_json(symbol: &str) -> String {
         json!({
             "symbol": symbol,
-            "trend": {"short_term": "Tăng", "medium_term": "Tích lũy", "summary": "Xu hướng tăng ngắn hạn"},
+            "trend": {
+                "short_term": "Tăng",
+                "medium_term": "Tích lũy",
+                "summary": "Xu hướng tăng ngắn hạn"
+            },
             "support_resistance": {"supports": [90000, 88000], "resistances": [95000]},
             "scenarios": {
                 "bull": {"name": "Tăng", "thesis": "Vượt kháng cự", "target": "98000", "invalidation": "Thủng 90000", "probability": 40},
@@ -906,54 +720,209 @@ mod tests {
             "key_risks": ["Rủi ro thị trường chung"],
             "disclaimer": "không phải khuyến nghị đầu tư"
         })
+        .to_string()
     }
 
-    fn service_with(store: Store, base_url: String) -> AiService {
+    fn reply_envelope(
+        text: &str,
+        input: u64,
+        output: u64,
+        reasoning: u64,
+        cache_read: u64,
+        cache_write: u64,
+    ) -> Value {
+        json!({
+            "data": [{
+                "id": "a",
+                "type": "assistant",
+                "content": [{"type": "text", "text": text}],
+                "finish": "stop",
+                "tokens": {
+                    "input": input,
+                    "output": output,
+                    "reasoning": reasoning,
+                    "cache": {"read": cache_read, "write": cache_write}
+                }
+            }],
+            "cursor": {"previous": null, "next": null}
+        })
+    }
+
+    fn limit_envelope() -> Value {
+        json!({
+            "data": [{
+                "id": "a",
+                "type": "assistant",
+                "content": [],
+                "finish": "error",
+                "error": {
+                    "type": "provider.free-limit",
+                    "message": "Free usage limit reached.",
+                    "status": 429,
+                    "retryAfterMs": 120000
+                }
+            }],
+            "cursor": {"previous": null, "next": null}
+        })
+    }
+
+    struct FakeState {
+        replies: VecDeque<Value>,
+        active: HashMap<String, Value>,
+        next_session: usize,
+        prompts: Vec<String>,
+        created: usize,
+        deleted: usize,
+    }
+
+    #[derive(Clone)]
+    struct FakeOpenCode {
+        state: Arc<Mutex<FakeState>>,
+    }
+
+    impl FakeOpenCode {
+        fn new(replies: Vec<Value>) -> Self {
+            Self {
+                state: Arc::new(Mutex::new(FakeState {
+                    replies: replies.into(),
+                    active: HashMap::new(),
+                    next_session: 0,
+                    prompts: Vec::new(),
+                    created: 0,
+                    deleted: 0,
+                })),
+            }
+        }
+
+        fn prompts(&self) -> Vec<String> {
+            self.state.lock().unwrap().prompts.clone()
+        }
+
+        fn created(&self) -> usize {
+            self.state.lock().unwrap().created
+        }
+
+        fn deleted(&self) -> usize {
+            self.state.lock().unwrap().deleted
+        }
+    }
+
+    impl Respond for FakeOpenCode {
+        fn respond(&self, request: &Request) -> ResponseTemplate {
+            let auth = request
+                .headers
+                .get("authorization")
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or("");
+            if auth != TEST_AUTH {
+                return ResponseTemplate::new(401)
+                    .set_body_json(json!({"error": {"message": "unauthorized"}}));
+            }
+            let path = request.url.path();
+            match (request.method.as_str(), path) {
+                ("GET", "/api/info") => {
+                    ResponseTemplate::new(200).set_body_json(json!({"version": "2.6.3"}))
+                }
+                ("POST", "/api/session") => {
+                    let body: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
+                    if body["model"]["providerID"] != "opencode"
+                        || body["permissions"][0]["effect"] != "deny"
+                    {
+                        return ResponseTemplate::new(400);
+                    }
+                    let mut state = self.state.lock().unwrap();
+                    let Some(reply) = state.replies.pop_front() else {
+                        return ResponseTemplate::new(500);
+                    };
+                    state.next_session += 1;
+                    let sid = format!("ses_test_{}", state.next_session);
+                    state.active.insert(sid.clone(), reply);
+                    state.created += 1;
+                    ResponseTemplate::new(200).set_body_json(json!({"data": {"id": sid}}))
+                }
+                ("POST", p) if p.starts_with("/api/session/") && p.ends_with("/prompt") => {
+                    let sid = p
+                        .trim_start_matches("/api/session/")
+                        .trim_end_matches("/prompt");
+                    let body: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
+                    let mut state = self.state.lock().unwrap();
+                    if !state.active.contains_key(sid) {
+                        return ResponseTemplate::new(404);
+                    }
+                    if let Some(text) = body.get("text").and_then(Value::as_str) {
+                        state.prompts.push(text.to_string());
+                    }
+                    ResponseTemplate::new(200).set_body_json(json!({}))
+                }
+                ("POST", p)
+                    if p.starts_with("/api/experimental/session/") && p.ends_with("/wait") =>
+                {
+                    ResponseTemplate::new(204)
+                }
+                ("GET", p) if p.starts_with("/api/session/") && p.ends_with("/message") => {
+                    let sid = p
+                        .trim_start_matches("/api/session/")
+                        .trim_end_matches("/message");
+                    let state = self.state.lock().unwrap();
+                    match state.active.get(sid) {
+                        Some(reply) => ResponseTemplate::new(200).set_body_json(reply.clone()),
+                        None => ResponseTemplate::new(404),
+                    }
+                }
+                ("DELETE", p) if p.starts_with("/api/session/") => {
+                    let sid = p.trim_start_matches("/api/session/");
+                    let mut state = self.state.lock().unwrap();
+                    state.active.remove(sid);
+                    state.deleted += 1;
+                    ResponseTemplate::new(204)
+                }
+                _ => ResponseTemplate::new(404),
+            }
+        }
+    }
+
+    async fn mount_fake(replies: Vec<Value>) -> (MockServer, FakeOpenCode) {
+        let server = MockServer::start().await;
+        let fake = FakeOpenCode::new(replies);
+        Mock::given(any())
+            .respond_with(fake.clone())
+            .mount(&server)
+            .await;
+        (server, fake)
+    }
+
+    fn service_with(store: Store, server: &MockServer) -> AiService {
         let provider: Arc<dyn MarketDataProvider> = Arc::new(FakeProvider);
-        AiService::new(repo_config(), Some(provider), store).with_base_url(base_url)
-    }
-
-    fn body_json(request: &Request) -> Value {
-        serde_json::from_slice(&request.body).unwrap()
+        AiService::new(repo_config(), Some(provider), store).with_connection(OpenCodeConnection {
+            url: server.uri(),
+            password: TEST_PASSWORD.into(),
+        })
     }
 
     #[tokio::test]
-    async fn analysis_submits_structured_result_and_records_usage() {
-        let server = MockServer::start().await;
-        let tool_input = submit_input("WRONG");
-        Mock::given(method("POST"))
-            .and(path("/v1/messages"))
-            .respond_with(Scripted(move |_req| {
-                sse_response(
-                    Some("Đang phân tích…"),
-                    Some(("toolu_sub", SUBMIT_ANALYSIS_TOOL, tool_input.clone())),
-                    (1000, 500, 200, 100),
-                )
-            }))
-            .expect(1)
-            .mount(&server)
-            .await;
-
+    async fn analysis_requests_json_records_usage_and_normalizes_result() {
+        let (server, fake) = mount_fake(vec![reply_envelope(
+            &analysis_json("WRONG"),
+            1000,
+            80,
+            20,
+            300,
+            50,
+        )])
+        .await;
         let store = memory_store().await;
-        let service = service_with(store.clone(), server.uri());
-        let mut events = Vec::new();
+        let service = service_with(store.clone(), &server);
         let record = service
-            .analyze_symbol("vcb", "test-key", |ev| events.push(ev))
+            .analyze_symbol("vcb", |_| {})
             .await
             .expect("analysis succeeds");
 
         assert_eq!(record.symbol, "VCB");
         assert_eq!(record.kind, "analysis");
-        assert_eq!(record.model, "claude-sonnet-5-5");
+        assert_eq!(record.model, MODEL);
         assert_eq!(record.input_tokens, 1000);
-        assert_eq!(record.output_tokens, 500);
-        let expected_cost =
-            1000.0 * 2.0 / 1e6 + 500.0 * 10.0 / 1e6 + 200.0 * 0.2 / 1e6 + 100.0 * 2.5 / 1e6;
-        assert!(
-            (record.cost_usd - expected_cost).abs() < 1e-12,
-            "cost was {}",
-            record.cost_usd
-        );
+        assert_eq!(record.output_tokens, 100);
+        assert_eq!(record.cost_usd, 0.0);
 
         let result = &record.result_json;
         assert_eq!(result["symbol"], "VCB");
@@ -982,7 +951,6 @@ mod tests {
         assert_eq!(result["data_timestamps"]["quote"], "2026-12-18T03:00:00Z");
         assert!(result["data_timestamps"]["indicators_1D"].is_string());
 
-        // Persisted + ledger updated.
         let saved = store.list_analyses(Some("VCB"), 5).await.unwrap();
         assert_eq!(saved.len(), 1);
         assert_eq!(saved[0].id, record.id);
@@ -992,167 +960,114 @@ mod tests {
             .unwrap();
         assert_eq!(usage.requests, 1);
         assert_eq!(usage.input_tokens, 1000);
-        assert_eq!(usage.output_tokens, 500);
-        assert_eq!(usage.cache_read_tokens, 200);
-        assert_eq!(usage.cache_write_tokens, 100);
-        assert!((usage.cost_usd - expected_cost).abs() < 1e-12);
+        assert_eq!(usage.output_tokens, 100);
+        assert_eq!(usage.cache_read_tokens, 300);
+        assert_eq!(usage.cache_write_tokens, 50);
+        assert_eq!(usage.cost_usd, 0.0);
 
-        // Streamed text came through as an event; submit_analysis itself is not a tool trace.
-        assert!(events
-            .iter()
-            .any(|e| matches!(e, AiEvent::Text { text } if text == "Đang phân tích…")));
-        assert!(!events
-            .iter()
-            .any(|e| matches!(e, AiEvent::Tool { name, .. } if name == SUBMIT_ANALYSIS_TOOL)));
-
-        // Request carried cached system/context blocks, data tools + submit_analysis.
-        let requests = server.received_requests().await.unwrap();
-        let body = body_json(&requests[0]);
-        assert_eq!(body["stream"], true);
-        assert_eq!(body["system"].as_array().unwrap().len(), 2);
-        assert_eq!(body["system"][0]["cache_control"]["type"], "ephemeral");
-        assert_eq!(body["system"][1]["cache_control"]["type"], "ephemeral");
-        assert!(body["system"][1]["text"]
-            .as_str()
-            .unwrap()
-            .contains("BỐI CẢNH DỮ LIỆU — mã VCB"));
-        let tool_names: Vec<&str> = body["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|t| t["name"].as_str().unwrap())
-            .collect();
-        for name in crate::tools::DATA_TOOL_NAMES {
-            assert!(tool_names.contains(&name), "missing tool {name}");
-        }
-        assert!(tool_names.contains(&SUBMIT_ANALYSIS_TOOL));
-        assert_eq!(body["messages"][0]["role"], "user");
-        assert_eq!(body["tool_choice"]["type"], "auto");
+        let prompts = fake.prompts();
+        assert_eq!(prompts.len(), 1);
+        assert!(prompts[0].contains("BỐI CẢNH DỮ LIỆU — mã VCB"));
+        assert!(prompts[0].contains("CHỈ bằng một đối tượng JSON"));
+        assert!(prompts[0].contains("\"scenarios\""));
+        assert_eq!(fake.created(), 1);
+        assert_eq!(fake.deleted(), 1);
     }
 
     #[tokio::test]
-    async fn analysis_runs_data_tools_then_submits() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/v1/messages"))
-            .respond_with(Scripted(|req| {
-                let body = String::from_utf8_lossy(&req.body);
-                if body.contains("\"type\":\"tool_result\"") {
-                    sse_response(
-                        None,
-                        Some(("toolu_sub", SUBMIT_ANALYSIS_TOOL, submit_input("VCB"))),
-                        (800, 400, 0, 0),
-                    )
-                } else {
-                    sse_response(
-                        Some("Cần thêm độ rộng thị trường. "),
-                        Some(("toolu_b", "get_market_breadth", json!({}))),
-                        (600, 100, 0, 0),
-                    )
-                }
-            }))
-            .expect(2)
-            .mount(&server)
-            .await;
-
+    async fn analysis_retries_once_when_opencode_returns_invalid_json() {
+        let (server, fake) = mount_fake(vec![
+            reply_envelope("Xin lỗi, tôi chưa thể phân tích.", 500, 50, 0, 0, 0),
+            reply_envelope(
+                &format!("```json\n{}\n```", analysis_json("VCB")),
+                600,
+                100,
+                0,
+                0,
+                0,
+            ),
+        ])
+        .await;
         let store = memory_store().await;
-        let service = service_with(store.clone(), server.uri());
-        let mut events = Vec::new();
-        let record = service
-            .analyze_symbol("VCB", "k", |ev| events.push(ev))
-            .await
-            .unwrap();
+        let service = service_with(store.clone(), &server);
+        let record = service.analyze_symbol("VCB", |_| {}).await.unwrap();
 
-        assert!(events.iter().any(
-            |e| matches!(e, AiEvent::Tool { name, ok, .. } if name == "get_market_breadth" && *ok)
-        ));
-        let used: Vec<&str> = record.result_json["data_used"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|v| v.as_str().unwrap())
-            .collect();
-        assert!(used.contains(&"get_market_breadth"));
+        assert_eq!(record.result_json["symbol"], "VCB");
+        assert_eq!(record.input_tokens, 1100);
+        assert_eq!(record.output_tokens, 150);
+        let prompts = fake.prompts();
+        assert_eq!(prompts.len(), 2);
+        assert!(prompts[1].contains(ANALYSIS_RETRY_NOTE));
+        assert!(prompts[1].contains("BỐI CẢNH DỮ LIỆU — mã VCB"));
         let usage = store
             .usage_since(vn_day_start_utc(Utc::now()))
             .await
             .unwrap();
         assert_eq!(usage.requests, 2);
-        assert_eq!(usage.input_tokens, 1400);
-        assert_eq!(usage.output_tokens, 500);
-
-        let requests = server.received_requests().await.unwrap();
-        assert_eq!(requests.len(), 2);
-        let second = body_json(&requests[1]);
-        let msgs = second["messages"].as_array().unwrap();
-        // user instruction, assistant(tool_use), user(tool_result)
-        assert_eq!(msgs.len(), 3);
-        assert_eq!(msgs[2]["content"][0]["type"], "tool_result");
-        assert_eq!(msgs[2]["content"][0]["tool_use_id"], "toolu_b");
-        assert!(msgs[2]["content"][0]["content"]
-            .as_str()
-            .unwrap()
-            .contains("advance"));
+        assert_eq!(fake.created(), 2);
+        assert_eq!(fake.deleted(), 2);
     }
 
     #[tokio::test]
-    async fn analysis_forces_submit_analysis_when_model_only_writes_text() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/v1/messages"))
-            .respond_with(Scripted(|req| {
-                let body = String::from_utf8_lossy(&req.body);
-                let forced = body
-                    .contains("\"tool_choice\":{\"type\":\"tool\",\"name\":\"submit_analysis\"}");
-                if forced {
-                    sse_response(
-                        None,
-                        Some(("toolu_forced", SUBMIT_ANALYSIS_TOOL, submit_input("VCB"))),
-                        (500, 200, 0, 0),
-                    )
-                } else {
-                    sse_response(Some("Tôi sẽ phân tích sau."), None, (500, 50, 0, 0))
-                }
-            }))
-            .mount(&server)
-            .await;
-
+    async fn analysis_fails_after_two_invalid_json_replies() {
+        let (server, fake) = mount_fake(vec![
+            reply_envelope("không phải json", 100, 10, 0, 0, 0),
+            reply_envelope("{\"trend\":{}}", 100, 10, 0, 0, 0),
+        ])
+        .await;
         let store = memory_store().await;
-        let service = service_with(store.clone(), server.uri());
-        let record = service.analyze_symbol("VCB", "k", |_| {}).await.unwrap();
-        assert_eq!(record.result_json["symbol"], "VCB");
-        let requests = server.received_requests().await.unwrap();
-        assert_eq!(requests.len(), MAX_TOOL_ROUNDS + 1);
-        let last = body_json(requests.last().unwrap());
-        assert_eq!(
-            last["tool_choice"],
-            json!({"type": "tool", "name": SUBMIT_ANALYSIS_TOOL})
-        );
+        let service = service_with(store.clone(), &server);
+        let err = service.analyze_symbol("VCB", |_| {}).await.unwrap_err();
+
+        assert_eq!(err.code(), vni_copilot_core::ErrorCode::Parse);
+        assert!(err.user_message().contains("OpenCode"));
+        assert_eq!(fake.created(), 2);
+        assert_eq!(fake.deleted(), 2);
+        assert!(store
+            .list_analyses(Some("VCB"), 5)
+            .await
+            .unwrap()
+            .is_empty());
         let usage = store
             .usage_since(vn_day_start_utc(Utc::now()))
             .await
             .unwrap();
-        assert_eq!(usage.requests, (MAX_TOOL_ROUNDS + 1) as i64);
+        assert_eq!(usage.requests, 2);
     }
 
     #[tokio::test]
-    async fn budget_cap_blocks_calls_before_hitting_the_network() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/v1/messages"))
-            .respond_with(ResponseTemplate::new(500))
-            .expect(0)
-            .mount(&server)
-            .await;
-
+    async fn analysis_surfaces_free_limit_error_and_cleans_up_session() {
+        let (server, fake) = mount_fake(vec![limit_envelope()]).await;
         let store = memory_store().await;
-        service_with(store.clone(), server.uri())
+        let service = service_with(store.clone(), &server);
+        let err = service.analyze_symbol("VCB", |_| {}).await.unwrap_err();
+
+        assert_eq!(err.code(), vni_copilot_core::ErrorCode::RateLimited);
+        assert!(err.is_retryable());
+        let message = err.user_message();
+        assert!(message.contains("miễn phí"), "{message}");
+        assert!(message.contains("OpenCode"), "{message}");
+        assert!(message.contains("2 phút"), "{message}");
+        assert_eq!(fake.created(), 1);
+        assert_eq!(fake.deleted(), 1);
+        let usage = store
+            .usage_since(vn_day_start_utc(Utc::now()))
+            .await
+            .unwrap();
+        assert_eq!(usage.requests, 0);
+    }
+
+    #[tokio::test]
+    async fn budget_cap_blocks_calls_before_hitting_opencode() {
+        let (server, fake) = mount_fake(vec![]).await;
+        let store = memory_store().await;
+        service_with(store.clone(), &server)
             .set_budget(0.01)
             .await
             .unwrap();
         store
             .record_usage(&UsageRecord {
-                model: "claude-sonnet-5-5".into(),
+                model: MODEL.into(),
                 purpose: "analysis".into(),
                 input_tokens: 10,
                 output_tokens: 10,
@@ -1163,16 +1078,12 @@ mod tests {
             })
             .await
             .unwrap();
-        let service = service_with(store.clone(), server.uri());
-        let err = service
-            .analyze_symbol("VCB", "k", |_| {})
-            .await
-            .unwrap_err();
+        let service = service_with(store.clone(), &server);
+        let err = service.analyze_symbol("VCB", |_| {}).await.unwrap_err();
         assert_eq!(err.code(), vni_copilot_core::ErrorCode::Budget);
         assert!(err.user_message().contains("ngân sách AI"));
 
-        // Budget 0 blocks everything.
-        service_with(store.clone(), server.uri())
+        service_with(store.clone(), &server)
             .set_budget(0.0)
             .await
             .unwrap();
@@ -1183,13 +1094,13 @@ mod tests {
                     role: "user".into(),
                     content: "Xin chào".into(),
                 }],
-                "k",
                 |_| {},
             )
             .await
             .unwrap_err();
         assert_eq!(err.code(), vni_copilot_core::ErrorCode::Budget);
-        assert!(server.received_requests().await.unwrap().is_empty());
+        assert_eq!(fake.created(), 0);
+        assert!(fake.prompts().is_empty());
     }
 
     #[tokio::test]
@@ -1222,13 +1133,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn status_exposes_models_budget_and_usage() {
+    async fn status_exposes_opencode_connection_models_budget_and_usage() {
+        let (server, _fake) = mount_fake(vec![]).await;
         let store = memory_store().await;
         store.set_setting(SETTING_BUDGET, "5").await.unwrap();
         let now = Utc::now();
         store
             .record_usage(&UsageRecord {
-                model: "claude-sonnet-5-5".into(),
+                model: MODEL.into(),
                 purpose: "analysis".into(),
                 input_tokens: 100,
                 output_tokens: 50,
@@ -1242,7 +1154,7 @@ mod tests {
         // Yesterday's usage must not count toward today's budget.
         store
             .record_usage(&UsageRecord {
-                model: "claude-sonnet-5-5".into(),
+                model: MODEL.into(),
                 purpose: "analysis".into(),
                 input_tokens: 999,
                 output_tokens: 999,
@@ -1254,78 +1166,78 @@ mod tests {
             .await
             .unwrap();
 
-        let provider: Arc<dyn MarketDataProvider> = Arc::new(FakeProvider);
-        let service = AiService::new(repo_config(), Some(provider), store.clone());
-        let status = service.status(true).await;
+        let service = service_with(store.clone(), &server);
+        let status = service.status().await;
         assert!(status.configured);
         assert!(status.config_error.is_none());
         assert!(status.provider_error.is_none());
         assert_eq!(status.models.len(), 3);
         let analysis = status.models.iter().find(|m| m.task == "analysis").unwrap();
-        assert_eq!(analysis.model, "claude-sonnet-5-5");
-        assert_eq!(analysis.input_per_mtok, 2.0);
+        assert_eq!(analysis.model, MODEL);
+        assert_eq!(analysis.input_per_mtok, 0.0);
         assert!((status.budget.daily_limit_usd - 5.0).abs() < 1e-9);
         assert!((status.budget.spent_today_usd - 1.25).abs() < 1e-9);
         assert!((status.budget.remaining_usd - 3.75).abs() < 1e-9);
         assert_eq!(status.budget.usage.requests, 1);
         assert!(status.config_path.ends_with("models.toml"));
 
-        let value = serde_json::to_value(&service.status(false).await).unwrap();
-        assert_eq!(value["configured"], false);
+        let value = serde_json::to_value(&status).unwrap();
+        assert_eq!(value["configured"], true);
         assert_eq!(value["budget"]["dailyLimitUsd"], 5.0);
         assert_eq!(value["budget"]["spentTodayUsd"], 1.25);
-        assert_eq!(value["models"][0]["inputPerMTok"], 2.0);
+        assert_eq!(value["models"][0]["inputPerMTok"], 0.0);
         assert!(value["configPath"]
             .as_str()
             .unwrap()
             .ends_with("models.toml"));
+
+        // Rejected credentials → not configured with a clear error.
+        let denied = MockServer::start().await;
+        Mock::given(any())
+            .respond_with(ResponseTemplate::new(401))
+            .mount(&denied)
+            .await;
+        let unavailable = service_with(memory_store().await, &denied);
+        let status = unavailable.status().await;
+        assert!(!status.configured);
+        assert!(status.provider_error.unwrap().contains("xác thực"));
 
         // Missing config file is reported, not fatal (fresh store → fallback budget 2.0).
         let broken = AiService::new(
             PathBuf::from("no/such/models.toml"),
             None,
             memory_store().await,
-        );
-        let status = broken.status(false).await;
+        )
+        .with_connection(OpenCodeConnection {
+            url: server.uri(),
+            password: TEST_PASSWORD.into(),
+        });
+        let status = broken.status().await;
         assert!(status.config_error.is_some());
         assert!(status.models.is_empty());
+        assert!(status.configured);
         assert_eq!(status.budget.daily_limit_usd, 2.0);
         // A stored budget setting still applies when the config file is missing.
-        let broken_with_setting = AiService::new(PathBuf::from("no/such/models.toml"), None, store);
+        let broken_with_setting = AiService::new(PathBuf::from("no/such/models.toml"), None, store)
+            .with_connection(OpenCodeConnection {
+                url: server.uri(),
+                password: TEST_PASSWORD.into(),
+            });
         assert_eq!(
-            broken_with_setting
-                .status(false)
-                .await
-                .budget
-                .daily_limit_usd,
+            broken_with_setting.status().await.budget.daily_limit_usd,
             5.0
         );
     }
 
     #[tokio::test]
-    async fn chat_runs_tool_loop_and_returns_meta() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/v1/messages"))
-            .respond_with(Scripted(|req| {
-                let body = String::from_utf8_lossy(&req.body);
-                if body.contains("\"type\":\"tool_result\"") {
-                    sse_response(Some("Khối ngoại đang bán ròng."), None, (700, 120, 300, 0))
-                } else {
-                    sse_response(
-                        None,
-                        Some(("toolu_f", "get_foreign_flow", json!({}))),
-                        (600, 80, 0, 40),
-                    )
-                }
-            }))
-            .expect(2)
-            .mount(&server)
-            .await;
-
+    async fn chat_builds_context_history_and_returns_meta() {
+        let (server, fake) = mount_fake(vec![
+            reply_envelope("Khối ngoại đang bán ròng.", 700, 120, 0, 300, 40),
+            reply_envelope("VCB đang tích lũy.", 400, 60, 0, 0, 0),
+        ])
+        .await;
         let store = memory_store().await;
-        let service = service_with(store.clone(), server.uri());
-        let mut events = Vec::new();
+        let service = service_with(store.clone(), &server);
         let resp = service
             .chat(
                 None,
@@ -1333,68 +1245,62 @@ mod tests {
                     role: "user".into(),
                     content: "Khối ngoại hôm nay thế nào?".into(),
                 }],
-                "k",
-                |ev| events.push(ev),
+                |_| {},
             )
             .await
             .unwrap();
         assert_eq!(resp.reply, "Khối ngoại đang bán ròng.");
-        assert_eq!(resp.tool_calls.len(), 1);
-        assert_eq!(resp.tool_calls[0].name, "get_foreign_flow");
-        assert!(resp.tool_calls[0].ok);
-        assert_eq!(resp.meta.model, "claude-sonnet-5-5");
-        assert_eq!(resp.meta.input_tokens, 1300);
-        assert_eq!(resp.meta.output_tokens, 200);
+        assert!(resp.tool_calls.is_empty());
+        assert_eq!(resp.meta.model, MODEL);
+        assert_eq!(resp.meta.input_tokens, 700);
+        assert_eq!(resp.meta.output_tokens, 120);
         assert_eq!(resp.meta.cache_read_tokens, 300);
         assert_eq!(resp.meta.cache_write_tokens, 40);
-        let expected_cost = 600.0 * 2.0 / 1e6
-            + 80.0 * 10.0 / 1e6
-            + 40.0 * 2.5 / 1e6
-            + 700.0 * 2.0 / 1e6
-            + 120.0 * 10.0 / 1e6
-            + 300.0 * 0.2 / 1e6;
-        assert!((resp.meta.cost_usd - expected_cost).abs() < 1e-9);
-        assert!(events
-            .iter()
-            .any(|e| matches!(e, AiEvent::Tool { name, .. } if name == "get_foreign_flow")));
-        assert!(events
-            .iter()
-            .any(|e| matches!(e, AiEvent::Text { text } if text.contains("bán ròng"))));
+        assert_eq!(resp.meta.cost_usd, 0.0);
 
         let value = serde_json::to_value(&resp).unwrap();
-        assert!(value["toolCalls"][0]["summary"].is_string());
+        assert_eq!(value["toolCalls"], json!([]));
         assert!(value["meta"]["costUsd"].is_number());
+        let prompts = fake.prompts();
+        assert_eq!(prompts.len(), 1);
+        assert!(prompts[0].contains("toàn thị trường"));
+        assert!(prompts[0].contains("Khối ngoại hôm nay thế nào?"));
+        assert!(prompts[0].contains("LỊCH SỬ HỘI THOẠI"));
 
-        let requests = server.received_requests().await.unwrap();
-        let first = body_json(&requests[0]);
-        let tool_names: Vec<&str> = first["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|t| t["name"].as_str().unwrap())
-            .collect();
-        assert_eq!(tool_names, crate::tools::DATA_TOOL_NAMES);
-        assert!(!tool_names.contains(&SUBMIT_ANALYSIS_TOOL));
-        assert!(first["system"][1]["text"]
-            .as_str()
-            .unwrap()
-            .contains("toàn thị trường"));
-        assert_eq!(first["messages"][0]["content"][0]["type"], "text");
-        // Usage recorded for both API calls.
+        // Symbol-scoped chat includes that symbol's pre-computed context.
+        let resp = service
+            .chat(
+                Some("vcb"),
+                vec![ChatMessageInput {
+                    role: "user".into(),
+                    content: "Xu hướng VCB?".into(),
+                }],
+                |_| {},
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.reply, "VCB đang tích lũy.");
+        let prompts = fake.prompts();
+        assert_eq!(prompts.len(), 2);
+        assert!(prompts[1].contains("BỐI CẢNH DỮ LIỆU — mã VCB"));
+
         let usage = store
             .usage_since(vn_day_start_utc(Utc::now()))
             .await
             .unwrap();
         assert_eq!(usage.requests, 2);
+        assert_eq!(usage.input_tokens, 1100);
+        assert_eq!(usage.cache_read_tokens, 300);
     }
 
     #[tokio::test]
     async fn chat_validates_history_and_symbol() {
+        let (server, fake) = mount_fake(vec![]).await;
         let store = memory_store().await;
-        let service = service_with(store, "http://127.0.0.1:9".into());
+        let service = service_with(store, &server);
         let call = |history: Vec<ChatMessageInput>| {
             let svc = &service;
-            async move { svc.chat(None, history, "k", |_| {}).await.unwrap_err() }
+            async move { svc.chat(None, history, |_| {}).await.unwrap_err() }
         };
         assert_eq!(
             call(vec![]).await.code(),
@@ -1454,7 +1360,6 @@ mod tests {
                     role: "user".into(),
                     content: "x".into(),
                 }],
-                "k",
                 |_| {},
             )
             .await
@@ -1462,7 +1367,11 @@ mod tests {
         assert_eq!(err.code(), vni_copilot_core::ErrorCode::Config);
 
         // No provider configured → clear unavailable error.
-        let no_provider = AiService::new(repo_config(), None, memory_store().await);
+        let no_provider = AiService::new(repo_config(), None, memory_store().await)
+            .with_connection(OpenCodeConnection {
+                url: server.uri(),
+                password: TEST_PASSWORD.into(),
+            });
         let err = no_provider
             .chat(
                 None,
@@ -1470,11 +1379,12 @@ mod tests {
                     role: "user".into(),
                     content: "x".into(),
                 }],
-                "k",
                 |_| {},
             )
             .await
             .unwrap_err();
         assert_eq!(err.code(), vni_copilot_core::ErrorCode::SidecarUnavailable);
+        assert_eq!(fake.created(), 0);
+        assert!(fake.prompts().is_empty());
     }
 }

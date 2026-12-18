@@ -292,7 +292,6 @@ function ChatBubble({ entry }: { entry: ChatEntry }) {
 
 export function AiPanel({ symbol }: { symbol: string }) {
   const ready = useSidecarReady();
-  const navigate = useApp((s) => s.navigate);
   const chats = useApp((s) => s.chats);
   const setChat = useApp((s) => s.setChat);
   const chat = chats[symbol] ?? EMPTY_CHAT;
@@ -392,7 +391,7 @@ export function AiPanel({ symbol }: { symbol: string }) {
       <CardHeader className="flex-wrap">
         <div>
           <CardTitle>
-            <Bot className="size-4 text-primary" /> Trợ lý AI (Claude)
+            <Bot className="size-4 text-primary" /> Trợ lý AI (OpenCode)
             <span className="num text-[11px] font-normal text-muted-foreground">· {symbol}</span>
           </CardTitle>
           <CardSubtitle className="mt-1">
@@ -402,7 +401,7 @@ export function AiPanel({ symbol }: { symbol: string }) {
         <div className="flex items-center gap-2">
           {status ? (
             <Badge variant={status.configured ? "up" : "outline"} className="normal-case">
-              {status.configured ? "Sẵn sàng" : "Chưa có khoá"}
+              {status.configured ? "Sẵn sàng" : "Chưa kết nối OpenCode"}
             </Badge>
           ) : null}
           <Button size="sm" onClick={() => void runAnalysis()} disabled={!canRun}>
@@ -465,17 +464,17 @@ export function AiPanel({ symbol }: { symbol: string }) {
             ) : null}
             {status.providerError ? (
               <p className="rounded-lg border border-warn/25 bg-warn-soft px-3 py-2 text-xs text-warn">
-                Không đọc được chi phí AI: {status.providerError}
+                Lỗi trợ lý AI: {status.providerError}
               </p>
             ) : null}
             {!status.configured ? (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2.5">
                 <p className="flex items-center gap-2 text-xs text-muted-foreground">
-                  <KeyRound className="size-3.5 shrink-0 text-primary" /> Chưa cấu hình khoá Anthropic API. Thêm khoá trong Cài đặt để bật
-                  phân tích và trò chuyện AI.
+                  <KeyRound className="size-3.5 shrink-0 text-primary" /> Chưa kết nối được OpenCode service. Hãy cài đặt và mở OpenCode
+                  trên máy (hoặc chạy <span className="font-mono">opencode serve --service</span>) rồi thử lại.
                 </p>
-                <Button size="sm" variant="outline" onClick={() => navigate("settings")}>
-                  Mở Cài đặt
+                <Button size="sm" variant="outline" onClick={() => void statusQuery.refetch()}>
+                  Thử lại
                 </Button>
               </div>
             ) : null}
@@ -488,7 +487,7 @@ export function AiPanel({ symbol }: { symbol: string }) {
         {running ? (
           <div className="space-y-2 rounded-xl border border-primary/25 bg-primary/5 p-3" aria-live="polite">
             <div className="flex items-center gap-2 text-[11px] font-medium text-foreground/80">
-              <Spinner className="size-3.5" /> Claude đang phân tích {symbol}…
+              <Spinner className="size-3.5" /> OpenCode đang phân tích {symbol}…
             </div>
             <ToolChips tools={streamTools} />
             {streamText ? (
@@ -517,8 +516,8 @@ export function AiPanel({ symbol }: { symbol: string }) {
           </div>
         ) : !running ? (
           <div className="rounded-xl border border-dashed border-border bg-muted/20 px-3 py-6 text-center text-xs leading-relaxed text-muted-foreground">
-            Chưa có phân tích nào cho {symbol}. Bấm <span className="font-medium text-foreground">“Phân tích mã này”</span> để Claude tổng hợp xu
-            hướng, hỗ trợ/kháng cự và các kịch bản kèm điều kiện vô hiệu hoá.
+            Chưa có phân tích nào cho {symbol}. Bấm <span className="font-medium text-foreground">“Phân tích mã này”</span> để trợ lý AI tổng
+            hợp xu hướng, hỗ trợ/kháng cự và các kịch bản kèm điều kiện vô hiệu hoá.
           </div>
         ) : null}
 
@@ -571,8 +570,8 @@ export function AiPanel({ symbol }: { symbol: string }) {
 
           {chat.length === 0 && !chatBusy ? (
             <p className="text-[11.5px] leading-relaxed text-muted-foreground">
-              Đặt câu hỏi về {symbol} hoặc bối cảnh thị trường — trợ lý có thể gọi thêm công cụ dữ liệu (nến, chỉ báo, cơ bản, tin tức, độ rộng,
-              khối ngoại). Hội thoại được lưu trong phiên làm việc này.
+              Đặt câu hỏi về {symbol} hoặc bối cảnh thị trường — trợ lý trả lời dựa trên dữ liệu đã lấy sẵn (báo giá, nến, chỉ báo, cơ
+              bản, tin tức/sự kiện của mã; tổng quan thị trường khi không chọn mã). Hội thoại được lưu trong phiên làm việc này.
             </p>
           ) : (
             <div className="max-h-80 space-y-2 overflow-y-auto pr-1">
@@ -586,7 +585,7 @@ export function AiPanel({ symbol }: { symbol: string }) {
                       <p className="whitespace-pre-wrap break-words">{pendingText}</p>
                     ) : (
                       <span className="inline-flex items-center gap-2 text-muted-foreground">
-                        <Spinner className="size-3.5" /> Claude đang trả lời…
+                        <Spinner className="size-3.5" /> OpenCode đang trả lời…
                       </span>
                     )}
                     <ToolChips tools={pendingTools} />
@@ -611,7 +610,7 @@ export function AiPanel({ symbol }: { symbol: string }) {
               disabled={!status?.configured || !ready || chatBusy}
               placeholder={
                 !status?.configured
-                  ? "Cần cấu hình khoá Anthropic trong Cài đặt…"
+                  ? "Cần kết nối OpenCode service trên máy…"
                   : !ready
                     ? "Đang chờ sidecar dữ liệu…"
                     : `Hỏi về ${symbol}… (Enter để gửi, Shift+Enter xuống dòng)`
@@ -625,8 +624,9 @@ export function AiPanel({ symbol }: { symbol: string }) {
           </form>
           {status?.configured && ready ? (
             <p className="text-[10.5px] text-muted-foreground/80">
-              Chi phí ước tính theo bảng giá trong <span className="font-mono">config/models.toml</span>; ngân sách ngày chặn yêu cầu vượt hạn mức.
-              Nội dung AI có thể sai sót và không phải khuyến nghị đầu tư.
+              Chi phí ước tính theo bảng giá trong <span className="font-mono">config/models.toml</span>; ngân sách ngày chặn yêu cầu vượt
+              hạn mức. OpenCode service nhận bối cảnh dữ liệu của mã để trả lời; model miễn phí có thể gặp hạn mức theo giờ. Nội dung AI
+              có thể sai sót và không phải khuyến nghị đầu tư.
             </p>
           ) : null}
         </div>

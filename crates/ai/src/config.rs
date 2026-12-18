@@ -149,8 +149,10 @@ mod tests {
         assert!(cfg.tasks.contains_key("chat"));
         let analysis = cfg.task("analysis").unwrap();
         assert_eq!(analysis.label, "Phân tích mã");
+        assert_eq!(analysis.model, "opencode/deepseek-v4.1-flash-free");
         assert!(analysis.max_tokens >= 2048);
-        assert!(analysis.input_per_mtok > 0.0);
+        assert!(analysis.input_per_mtok >= 0.0);
+        assert_eq!(estimate_cost_usd(analysis, 1_000_000, 1_000_000, 0, 0), 0.0);
         assert!(cfg.task("nope").is_err());
     }
 

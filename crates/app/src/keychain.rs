@@ -1,5 +1,5 @@
 //! API key metadata and OS keychain access. Key values never leave this module
-//! except into the sidecar child process environment or the AI client.
+//! except into the sidecar child process environment.
 
 use vni_copilot_core::CoreError;
 
@@ -8,14 +8,12 @@ pub const SERVICE: &str = "vn-market-copilot";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyKind {
     Data,
-    Ai,
 }
 
 impl KeyKind {
     pub fn as_str(self) -> &'static str {
         match self {
             KeyKind::Data => "data",
-            KeyKind::Ai => "ai",
         }
     }
 }
@@ -70,13 +68,6 @@ pub const SOURCES: &[SourceSpec] = &[
         hint: "Thay thế cho bảng giá và nến. Tạo khoá tại developers.tcbs.com.vn.",
         kind: KeyKind::Data,
         fields: &[KeyField { env: "TCBS_API_KEY", label: "TCBS API Key" }],
-    },
-    SourceSpec {
-        id: "anthropic",
-        label: "Anthropic (Claude)",
-        hint: "Dùng cho trợ lý AI. Khoá chỉ được gửi tới api.anthropic.com khi bạn chạy phân tích.",
-        kind: KeyKind::Ai,
-        fields: &[KeyField { env: "ANTHROPIC_API_KEY", label: "Anthropic API Key" }],
     },
 ];
 
@@ -146,15 +137,6 @@ pub fn collect_data_secrets() -> Vec<(String, String)> {
     out
 }
 
-/// Anthropic API key from the OS keychain, falling back to the process environment.
-pub fn anthropic_key() -> Option<String> {
-    get_secret("ANTHROPIC_API_KEY").ok().flatten().or_else(|| {
-        std::env::var("ANTHROPIC_API_KEY")
-            .ok()
-            .filter(|v| !v.trim().is_empty())
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -167,10 +149,9 @@ mod tests {
         names.dedup();
         assert_eq!(names.len(), total);
         assert!(is_known_account("FHSC_API_KEY"));
-        assert!(is_known_account("ANTHROPIC_API_KEY"));
+        assert!(!is_known_account("ANTHROPIC_API_KEY"));
         assert!(!is_known_account("PATH"));
         assert!(data_sources().all(|s| s.kind == KeyKind::Data));
         assert!(data_sources().any(|s| s.id == "fhsc"));
-        assert!(!data_sources().any(|s| s.id == "anthropic"));
     }
 }

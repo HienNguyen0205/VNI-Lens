@@ -115,7 +115,6 @@ export function SettingsPage() {
   const theme = useApp((s) => s.theme);
 
   const dataSources = keys.filter((k) => k.kind === "data");
-  const aiSources = keys.filter((k) => k.kind === "ai");
 
   const demoMode = settings.demo_mode ?? "auto";
   const [sourcesPrefs, setSourcesPrefs] = useState(settings.sources_prefs ?? "");
@@ -336,24 +335,24 @@ export function SettingsPage() {
         <Card>
           <CardHeader>
             <div>
-              <CardTitle>Trợ lý AI (Claude)</CardTitle>
+              <CardTitle>Trợ lý AI (OpenCode)</CardTitle>
               <CardSubtitle className="mt-1">
-                Khoá Anthropic chỉ được gửi tới api.anthropic.com khi bạn bấm phân tích hoặc trò chuyện. Mỗi phân tích hiển thị ước tính chi
-                phí; ngân sách ngày chặn gọi vượt hạn mức.
+                Dùng dịch vụ OpenCode đang chạy trên máy; không cần khoá Anthropic API. Mỗi phân tích hiển thị ước tính chi phí; ngân
+                sách ngày chặn gọi vượt hạn mức.
               </CardSubtitle>
             </div>
           </CardHeader>
           <CardContent className="space-y-4">
-            {aiSources.map((src) => (
-              <div key={src.id} className="rounded-xl border border-border bg-background/30 p-3.5">
-                <p className="mb-2.5 text-[13px] font-semibold text-foreground">{src.label}</p>
-                <div className="space-y-3">
-                  {src.fields.map((f) => (
-                    <KeyFieldRow key={f.env} env={f.env} label={f.label} configured={f.configured} />
-                  ))}
-                </div>
-              </div>
-            ))}
+            <div className="flex items-start gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2.5 text-[11.5px] leading-relaxed text-muted-foreground">
+              <ShieldCheck className="mt-0.5 size-4 shrink-0 text-primary" />
+              <p>
+                Cài đặt và mở OpenCode trên máy để bật trợ lý AI. Ứng dụng kết nối tới dịch vụ OpenCode cục bộ (thông tin kết nối trong
+                thư mục trạng thái OpenCode), tạo phiên với toàn bộ công cụ bị chặn và chỉ gửi bối cảnh dữ liệu do ứng dụng lấy sẵn. Mô
+                hình mặc định là <span className="font-mono">opencode/deepseek-v4.1-flash-free</span> (miễn phí), đổi trong{" "}
+                <span className="font-mono">config/models.toml</span>. Hết hạn mức model miễn phí sẽ hiển thị thông báo rõ để thử lại
+                sau hoặc đổi model.
+              </p>
+            </div>
             <div className="grid gap-3 sm:grid-cols-[1fr_auto] sm:items-end">
               <div className="space-y-1.5">
                 <label htmlFor="daily-budget" className="text-xs font-medium text-foreground/90">
@@ -366,7 +365,7 @@ export function SettingsPage() {
                   inputMode="decimal"
                   className="num h-9 w-full rounded-lg border border-border bg-background/60 px-3 text-xs text-foreground outline-none focus:border-primary/60 focus:ring-2 focus:ring-ring"
                 />
-                <p className="text-[11px] text-muted-foreground/80">Đặt 0 để chặn mọi yêu cầu AI. Chi phí ước tính theo bảng giá khai báo trong `config/models.toml`.</p>
+                <p className="text-[11px] text-muted-foreground/80">Đặt 0 để chặn mọi yêu cầu AI. Chi phí ước tính theo bảng giá khai báo trong `config/models.toml` (model miễn phí có giá 0).</p>
               </div>
               <Button variant="secondary" size="sm" onClick={() => void saveBudget()}>
                 <Save className="size-3.5" /> Lưu ngân sách
@@ -407,7 +406,7 @@ export function SettingsPage() {
           <CardContent className="space-y-2 text-xs leading-relaxed text-muted-foreground">
             <p>
               <strong className="text-foreground">VN Market Copilot</strong> v{version || "0.1.0"} — ứng dụng desktop cục bộ: Rust + Tauri, giao
-              diện React, sidecar Python (vnstock) và Claude API. Toàn bộ danh mục, cài đặt và lịch sử phân tích lưu trong SQLite trên máy bạn.
+              diện React, sidecar Python (vnstock) và dịch vụ OpenCode cục bộ cho trợ lý AI. Toàn bộ danh mục, cài đặt và lịch sử phân tích lưu trong SQLite trên máy bạn.
             </p>
             <p className="rounded-lg border border-warn/25 bg-warn-soft px-3 py-2 text-warn">
               Ứng dụng chỉ cung cấp thông tin và phân tích kỹ thuật mang tính tham khảo. Nội dung từ AI có thể sai sót và{" "}

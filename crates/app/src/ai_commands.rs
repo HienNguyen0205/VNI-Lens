@@ -1,16 +1,15 @@
-//! Tauri commands for the Claude AI analyst: status/budget, structured analysis
-//! (streamed over a Tauri channel), history and context-aware chat.
+//! Tauri commands for the OpenCode-backed AI analyst: status/budget, structured
+//! analysis, history and context-aware chat.
 
 use std::sync::Arc;
 
 use tauri::ipc::Channel;
 use tauri::State;
 use vni_copilot_ai::{AiEvent, AiService, AiStatus, ChatMessageInput, ChatResponse};
-use vni_copilot_core::{CoreError, MarketDataProvider};
+use vni_copilot_core::MarketDataProvider;
 use vni_copilot_data::{AnalysisRecord, UsageSummary};
 
 use crate::commands::{clean_symbol, ApiError};
-use crate::keychain;
 use crate::state::AppState;
 
 fn service(state: &AppState) -> AiService {
@@ -21,22 +20,9 @@ fn service(state: &AppState) -> AiService {
     AiService::new(state.models_path.clone(), provider, state.store.clone())
 }
 
-fn require_key() -> Result<String, ApiError> {
-    keychain::anthropic_key().ok_or_else(|| {
-        CoreError::Ai {
-            status: 401,
-            code: "MISSING_API_KEY".into(),
-            message: "chưa cấu hình ANTHROPIC_API_KEY".into(),
-        }
-        .into()
-    })
-}
-
 #[tauri::command]
 pub async fn ai_status(state: State<'_, AppState>) -> Result<AiStatus, ApiError> {
-    Ok(service(&state)
-        .status(keychain::anthropic_key().is_some())
-        .await)
+    Ok(service(&state).status().await)
 }
 
 #[tauri::command]
@@ -46,7 +32,7 @@ pub async fn ai_set_budget(
 ) -> Result<AiStatus, ApiError> {
     let svc = service(&state);
     svc.set_budget(limit_usd).await?;
-    Ok(svc.status(keychain::anthropic_key().is_some()).await)
+    Ok(svc.status().await)
 }
 
 #[tauri::command]
@@ -74,10 +60,9 @@ pub async fn ai_analyze_symbol(
     on_event: Channel<AiEvent>,
 ) -> Result<AnalysisRecord, ApiError> {
     let sym = clean_symbol(&symbol)?;
-    let key = require_key()?;
     let svc = service(&state);
     Ok(svc
-        .analyze_symbol(&sym, &key, move |ev| {
+        .analyze_symbol(&sym, move |ev| {
             let _ = on_event.send(ev);
         })
         .await?)
@@ -94,10 +79,9 @@ pub async fn ai_chat(
         Some(raw) => Some(clean_symbol(raw)?),
         None => None,
     };
-    let key = require_key()?;
     let svc = service(&state);
     Ok(svc
-        .chat(sym.as_deref(), messages, &key, move |ev| {
+        .chat(sym.as_deref(), messages, move |ev| {
             let _ = on_event.send(ev);
         })
         .await?)

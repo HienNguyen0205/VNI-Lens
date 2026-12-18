@@ -59,8 +59,8 @@ pub enum CoreError {
     Config(String),
     #[error("daily AI budget exceeded ({spent:.4} USD of {limit:.4} USD)")]
     BudgetExceeded { spent: f64, limit: f64 },
-    /// Error returned by the Claude / Anthropic API (or a network failure when `status == 0`).
-    #[error("Claude API error {status} ({code}): {message}")]
+    /// Error returned by the local OpenCode service (or a network failure when `status == 0`).
+    #[error("OpenCode service error {status} ({code}): {message}")]
     Ai {
         status: u16,
         code: String,
@@ -155,12 +155,11 @@ impl CoreError {
             CoreError::BudgetExceeded { spent, limit } => format!(
                 "Đã chạm ngân sách AI hàng ngày ({spent:.2} / {limit:.2} USD). Tăng ngân sách trong Cài đặt hoặc thử lại vào ngày mai."
             ),
-            CoreError::Ai { status: 0, .. } => "Không kết nối được tới Anthropic API. Kiểm tra mạng rồi thử lại.".to_string(),
-            CoreError::Ai { status: 401 | 403, .. } => {
-                "Khoá Anthropic API chưa được cấu hình hoặc không hợp lệ. Kiểm tra lại trong Cài đặt.".to_string()
+            CoreError::Ai { message, .. } if !message.trim().is_empty() => message.clone(),
+            CoreError::Ai { status: 0, .. } => {
+                "Không kết nối được tới OpenCode service. Hãy mở OpenCode rồi thử lại.".to_string()
             }
-            CoreError::Ai { status: 429, .. } => "Claude đang giới hạn tần suất. Vui lòng thử lại sau ít phút.".to_string(),
-            CoreError::Ai { status, message, .. } => format!("Claude API lỗi ({status}): {message}"),
+            CoreError::Ai { status, .. } => format!("OpenCode service lỗi ({status})."),
             other => other.to_string(),
         }
     }
