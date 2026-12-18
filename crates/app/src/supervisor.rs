@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
 
 use tauri::{AppHandle, Emitter, Manager};
@@ -382,6 +383,7 @@ pub async fn run(app: AppHandle) {
             wait_for_health(&state, &base_url, &launch.token, Duration::from_secs(45)).await;
         let Some(health) = health else {
             state.set_provider(None);
+            state.local.set_provider(None);
             state.kill_child().await;
             publish(
                 &app,
@@ -405,7 +407,11 @@ pub async fn run(app: AppHandle) {
                     RetryConfig::default(),
                     CacheTtl::default(),
                 );
-                state.set_provider(Some(std::sync::Arc::new(provider)));
+                let provider = Arc::new(provider);
+                state.set_provider(Some(provider.clone()));
+                state
+                    .local
+                    .set_provider(Some(provider as Arc<dyn MarketDataProvider>));
             }
             Err(err) => {
                 publish(
@@ -452,6 +458,7 @@ pub async fn run(app: AppHandle) {
         };
 
         state.set_provider(None);
+        state.local.set_provider(None);
         state.kill_child().await;
         let reason = if restart_requested {
             "Đang khởi động lại sidecar theo cài đặt mới…"

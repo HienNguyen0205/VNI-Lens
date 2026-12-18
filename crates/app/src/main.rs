@@ -60,7 +60,10 @@ fn main() {
             let models_path = resolve_models_path(&handle);
             let store = tauri::async_runtime::block_on(Store::open(&db_path))?;
             tracing::info!(db = %db_path.display(), models = %models_path.display(), "local store ready");
-            app.manage(AppState::new_with_models(store, models_path));
+            let state = AppState::new_with_models(store, models_path);
+            let local = state.local.clone();
+            app.manage(state);
+            local.start();
             tauri::async_runtime::spawn(supervisor::run(handle));
             Ok(())
         })
@@ -95,6 +98,10 @@ fn main() {
             ai_commands::ai_analysis_history,
             ai_commands::ai_analyze_symbol,
             ai_commands::ai_chat,
+            ai_commands::local_status,
+            ai_commands::local_set_enabled,
+            ai_commands::local_recheck,
+            ai_commands::local_insight,
         ])
         .build(tauri::generate_context!())
         .expect("error while building VN Market Copilot")

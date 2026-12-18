@@ -4,6 +4,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use tokio::process::Child;
 use tokio::sync::{Mutex as AsyncMutex, Notify};
+use vni_copilot_ai::LocalService;
 use vni_copilot_core::{CoreError, Health};
 use vni_copilot_data::{ResilientProvider, SidecarClient, Store};
 
@@ -70,6 +71,8 @@ pub struct AppState {
     pub store: Store,
     /// Path to `config/models.toml` (AI model & pricing configuration).
     pub models_path: std::path::PathBuf,
+    /// Optional local Ollama insight service (templates + background rewrites).
+    pub local: Arc<LocalService>,
     provider: RwLock<Option<Arc<ResilientProvider<SidecarClient>>>>,
     sidecar: RwLock<SidecarStatus>,
     /// Signalled when the sidecar must be restarted (settings/keys changed).
@@ -99,9 +102,11 @@ impl AppState {
     }
 
     pub fn new_with_models(store: Store, models_path: std::path::PathBuf) -> Self {
+        let local = Arc::new(LocalService::new(models_path.clone(), store.clone()));
         Self {
             store,
             models_path,
+            local,
             provider: RwLock::new(None),
             sidecar: RwLock::new(SidecarStatus::starting(0, true)),
             restart: Notify::new(),

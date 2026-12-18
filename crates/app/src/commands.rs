@@ -361,6 +361,9 @@ fn validate_setting(key: &str, value: &str) -> Result<(), ApiError> {
         "demo_mode" if !matches!(value, "auto" | "on" | "off") => {
             Err(bad_request("demo_mode phải là auto, on hoặc off"))
         }
+        "local_model_enabled" if !matches!(value, "0" | "1" | "true" | "false") => Err(
+            bad_request("local_model_enabled phải là 0/1 hoặc true/false"),
+        ),
         "daily_budget_usd" => value
             .parse::<f64>()
             .ok()

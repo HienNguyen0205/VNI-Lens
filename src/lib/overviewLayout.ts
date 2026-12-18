@@ -22,6 +22,8 @@ export const OVERVIEW_WIDGETS: readonly OverviewLayoutItem[] = [
   { i: "sectors", x: 4, y: 8, w: 8, h: 6, minW: 4, minH: 4 },
   { i: "gainers", x: 0, y: 10, w: 4, h: 4, minW: 3, minH: 3 },
   { i: "losers", x: 0, y: 14, w: 4, h: 4, minW: 3, minH: 3 },
+  // Appended later: saved layouts without "insight" get this default slot.
+  { i: "insight", x: 4, y: 14, w: 8, h: 6, minW: 4, minH: 4 },
 ];
 
 const KNOWN = new Set(OVERVIEW_WIDGETS.map((w) => w.i));

@@ -417,3 +417,79 @@ export interface AiChatResponse {
   meta: AiRunMeta;
   toolCalls: AiToolTrace[];
 }
+
+// ---- Local-model insights (Phase 3d) ----
+export interface InsightMetric {
+  label: string;
+  value: string;
+}
+
+export interface Insight {
+  scope: "symbol" | "market" | string;
+  symbol: string | null;
+  title: string;
+  stance: string;
+  score: number;
+  summary: string;
+  bullets: string[];
+  metrics: InsightMetric[];
+  missing: string[];
+  /** "template" or "local:<profile>" */
+  source: string;
+  model: string | null;
+  dataHash: string;
+  stale: boolean;
+  demo: boolean;
+  sourceLabel: string;
+  asOf: string;
+  generatedAt: string;
+  disclaimer: string;
+}
+
+export interface InsightResponse {
+  insight: Insight;
+  rewritten: boolean;
+  cached: boolean;
+  fallbackReason: string | null;
+}
+
+export interface LocalProfileStatus {
+  name: string;
+  label: string;
+  model: string;
+  paramsB: number;
+  numCtx: number;
+  maxOutputTokens: number;
+  minTokensPerSec: number;
+  benchmarkTps: number | null;
+  benchmarkOk: boolean;
+  benchmarkAt: string | null;
+  status: string;
+  detail: string | null;
+}
+
+export interface LocalStatus {
+  enabled: boolean;
+  baseUrl: string;
+  ollamaAvailable: boolean | null;
+  ollamaVersion: string | null;
+  activeProfile: string | null;
+  activeModel: string | null;
+  loadedModel: string | null;
+  gpuRatioPct: number | null;
+  vramUsedMb: number | null;
+  ramUsedMb: number | null;
+  ramTotalMb: number | null;
+  gpuTempC: number | null;
+  gpuUtilPct: number | null;
+  pausedForThermal: boolean;
+  profiles: LocalProfileStatus[];
+  fallbackReason: string | null;
+  queueLen: number;
+  backgroundBusy: boolean;
+  lastRewriteAt: string | null;
+  minRefreshSecs: number;
+  scoreDeltaThreshold: number;
+  configError: string | null;
+  ollamaInstallHint: string | null;
+}

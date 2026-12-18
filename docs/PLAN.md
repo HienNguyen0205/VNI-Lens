@@ -21,6 +21,7 @@ crates/app  (Tauri 2 shell, commands, sidecar supervisor, keychain, quote poller
         │   rate limiter,     │                                             (fhsc / ssi / dnse / tcbs)
         │   TTL cache, SQLite │
         ├── crates/ai ────────┴──► OpenCode local service HTTP API (session, tools denied)
+        │                         └─► Ollama 127.0.0.1:11434 (optional insight rewriter, one model at a time)
         ├── crates/indicators (SMA/EMA/RSI/MACD/Bollinger/ATR/VWAP/Volume Profile)
         └── crates/core (domain types, MarketDataProvider trait, errors)
 ```
@@ -57,6 +58,22 @@ crates/app  (Tauri 2 shell, commands, sidecar supervisor, keychain, quote poller
   `config/models.toml` (default free `opencode/deepseek-v4.1-flash-free`, price 0), with a
   daily USD budget enforced against a SQLite ledger; `provider.free-limit` / 429 errors are
   surfaced clearly.
+- **Local insight templates + optional Ollama rewriter (3d)**: the "Nhận định" views
+  (symbol page and market-overview widget) are deterministic Rust templates built from
+  pre-computed quotes/indicators/overview data, with a transparent 0–100 score, explicit
+  missing-data list and disclaimer. Ollama (localhost) is optional and may only rewrite
+  wording when the user enables it in Settings; numbers/stance/score stay from Rust and
+  the reply is rejected if it invents any numeric token, breaks JSON shape or exceeds
+  length limits. Hardware constraints: max 8B Q4 models (Qwen2.5 3B fast / 7B quality),
+  `num_ctx` 2048–4096, input ≤ ~1500 tokens, output ≤ 200 tokens, JSON-schema format,
+  `OLLAMA_NUM_PARALLEL=1` + `OLLAMA_MAX_LOADED_MODELS=1`, app unloads other models via
+  `/api/ps`, `keep_alive` on. One shared sequential queue with user-request priority over
+  background watchlist/market rewrites; SQLite cache keyed `(scope, data_hash)`;
+  background rewrites need both a score delta threshold and a 120–300s cooldown;
+  startup self-benchmark records tok/s per profile and auto-disables/falls back to the
+  template below threshold; system monitor (sysinfo + nvidia-smi) pauses background
+  rewrites above the thermal limit with hysteresis; Settings shows VRAM/RAM, GPU/CPU
+  load ratio, tok/s vs threshold and fallback state.
 
 ## MVP scope
 
@@ -67,6 +84,8 @@ crates/app  (Tauri 2 shell, commands, sidecar supervisor, keychain, quote poller
 4. AI analyst: "Phân tích mã này" (structured JSON result), context-aware chat,
    token/cost estimate per run, daily budget, disclaimer everywhere.
 5. Command palette (Ctrl+K), shortcuts, drag-and-drop persisted panel layouts.
+6. Local insight templates + optional local model rewrite (Ollama Qwen2.5 3B/7B Q4),
+   sequential queue, cache, self-benchmark fallback, thermal gate, Settings monitoring.
 
 ## Non-goals
 
@@ -81,6 +100,7 @@ crates/app  (Tauri 2 shell, commands, sidecar supervisor, keychain, quote poller
 4. AI integration via OpenCode local server bridge (structured output, chat, budget).
 5. Market overview (trending panels, heatmap, breadth, foreign flow).
 6. Polish: command palette, shortcuts, layouts, settings, CI, README.
+7. Optional local model insights (Ollama) with deterministic templates by default.
 
 ## Security & privacy
 
@@ -89,4 +109,5 @@ crates/app  (Tauri 2 shell, commands, sidecar supervisor, keychain, quote poller
 - Sidecar binds 127.0.0.1, requires a random per-launch `X-Sidecar-Token`.
 - No personal data leaves the machine except the prompt context sent through the local
   OpenCode service to its configured model provider when the user runs an AI action, and
-  market queries to the user's chosen vnstock source.
+  market queries to the user's chosen vnstock source. Optional insight rewrites go only to
+  Ollama on `127.0.0.1` and never leave the machine.

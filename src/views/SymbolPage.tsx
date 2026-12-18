@@ -15,6 +15,7 @@ import { EmptyState, ErrorState, LoadingBlock, MetaBadges, Skeleton, Spinner } f
 import { PriceChart, type OverlayToggles, type SubToggles } from "@/components/symbol/PriceChart";
 import { OrderBookPanel } from "@/components/symbol/OrderBookPanel";
 import { AiPanel } from "@/components/symbol/AiPanel";
+import { InsightCard } from "@/components/insight/InsightCard";
 import { IndicatorsTab } from "@/components/symbol/IndicatorsTab";
 import { FundamentalsTab } from "@/components/symbol/FundamentalsTab";
 import { NewsTab } from "@/components/symbol/NewsTab";
@@ -525,6 +526,11 @@ export function SymbolPage() {
             <OrderBookPanel symbol={symbol} />
             <SessionStatsCard quote={quote} />
           </div>
+        </div>
+
+        {/* Local template insight + optional local-model rewrite */}
+        <div className="mt-4">
+          <InsightCard key={symbol} symbol={symbol} />
         </div>
 
         {/* AI analyst */}

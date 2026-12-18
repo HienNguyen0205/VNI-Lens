@@ -7,6 +7,7 @@ import { useApp } from "@/store/app";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardSubtitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { LocalModelCard } from "@/components/settings/LocalModelCard";
 import { cn } from "@/lib/utils";
 
 function KeyFieldRow({ env, label, configured }: { env: string; label: string; configured: boolean }) {
@@ -373,6 +374,9 @@ export function SettingsPage() {
             </div>
           </CardContent>
         </Card>
+
+        {/* Local model insights */}
+        <LocalModelCard />
 
         {/* UI */}
         <Card>

@@ -11,6 +11,8 @@ import type {
   ForeignFlow,
   Health,
   IndicatorsResponse,
+  InsightResponse,
+  LocalStatus,
   MarketBreadth,
   MarketOverview,
   NewsItem,
@@ -145,5 +147,13 @@ export const api = {
       }
     },
     usage: () => call<UsageSummary>("ai_usage_today"),
+  },
+
+  local: {
+    status: () => call<LocalStatus>("local_status"),
+    setEnabled: (enabled: boolean) => call<LocalStatus>("local_set_enabled", { enabled }),
+    recheck: () => call<LocalStatus>("local_recheck"),
+    insight: (symbol: string | null, rewrite = false) =>
+      call<InsightResponse>("local_insight", { symbol, rewrite }),
   },
 };

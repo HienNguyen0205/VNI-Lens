@@ -9,6 +9,7 @@ import {
   Droplets,
   GripVertical,
   LayoutGrid,
+  Lightbulb,
   RefreshCw,
 } from "lucide-react";
 import { api, errorMessage } from "@/lib/api";
@@ -29,6 +30,7 @@ import { EmptyState, ErrorState, LoadingBlock, MetaBadges, Skeleton, Spinner } f
 import { SectorTreemap } from "@/components/overview/SectorTreemap";
 import { ForeignFlowWidget } from "@/components/overview/ForeignFlowWidget";
 import { BreadthWidget } from "@/components/overview/BreadthWidget";
+import { InsightBody } from "@/components/insight/InsightCard";
 import { cn } from "@/lib/utils";
 
 function WidgetHeader({ icon, title, right }: { icon: ReactNode; title: string; right?: ReactNode }) {
@@ -341,6 +343,13 @@ export function OverviewPage() {
                     />
                     <CardContent className="min-h-0 flex-1 overflow-y-auto">
                       <MoversWidget quotes={ov?.topLosers} onOpenSymbol={openSymbol} />
+                    </CardContent>
+                  </Card>
+
+                  <Card key="insight" className="flex flex-col">
+                    <WidgetHeader icon={<Lightbulb />} title="Nhận định thị trường" />
+                    <CardContent className="min-h-0 flex-1 overflow-y-auto">
+                      {ready ? <InsightBody symbol={null} compact /> : <WidgetSkeleton />}
                     </CardContent>
                   </Card>
                 </GridLayout>

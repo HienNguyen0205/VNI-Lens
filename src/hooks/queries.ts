@@ -140,6 +140,30 @@ export function useAiHistory(symbol: string | null, limit = 8, enabled = true) {
   });
 }
 
+/** Local Ollama status comes from the Rust service + config, so it does not need the sidecar. */
+export function useLocalStatusQuery(enabled = true) {
+  return useQuery({
+    queryKey: ["local-status"],
+    queryFn: () => api.local.status(),
+    enabled,
+    staleTime: 10_000,
+    refetchInterval: 15_000,
+    retry: false,
+  });
+}
+
+/** Deterministic insight (or cached local rewrite) for a symbol or the whole market. */
+export function useInsight(symbol: string | null, enabled = true) {
+  const ready = useSidecarReady();
+  return useQuery({
+    queryKey: ["insight", symbol ?? "market"],
+    queryFn: () => api.local.insight(symbol, false),
+    enabled: ready && enabled,
+    staleTime: 60_000,
+    retry: false,
+  });
+}
+
 export function useAppNavigation() {
   const navigate = useApp((s) => s.navigate);
   return navigate;

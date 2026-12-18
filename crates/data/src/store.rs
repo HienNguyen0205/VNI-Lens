@@ -116,7 +116,47 @@ const SCHEMA: &[&str] = &[
         created_at TEXT NOT NULL
     )",
     "CREATE INDEX IF NOT EXISTS idx_llm_usage_created ON llm_usage(created_at)",
+    "CREATE TABLE IF NOT EXISTS insights (
+        scope_key TEXT NOT NULL,
+        data_hash TEXT NOT NULL,
+        scope TEXT NOT NULL,
+        symbol TEXT,
+        insight_json TEXT NOT NULL,
+        score REAL NOT NULL DEFAULT 0,
+        source TEXT NOT NULL DEFAULT 'template',
+        generated_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (scope_key, data_hash)
+    )",
+    "CREATE INDEX IF NOT EXISTS idx_insights_scope_updated ON insights(scope_key, updated_at DESC)",
 ];
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct InsightCacheRow {
+    pub scope_key: String,
+    pub data_hash: String,
+    pub scope: String,
+    pub symbol: Option<String>,
+    pub insight_json: String,
+    pub score: f64,
+    pub source: String,
+    pub generated_at: String,
+    pub updated_at: String,
+}
+
+fn map_insight_row(row: &sqlx::sqlite::SqliteRow) -> InsightCacheRow {
+    InsightCacheRow {
+        scope_key: row.get("scope_key"),
+        data_hash: row.get("data_hash"),
+        scope: row.get("scope"),
+        symbol: row.get("symbol"),
+        insight_json: row.get("insight_json"),
+        score: row.get("score"),
+        source: row.get("source"),
+        generated_at: row.get("generated_at"),
+        updated_at: row.get("updated_at"),
+    }
+}
 
 #[derive(Clone)]
 pub struct Store {
@@ -463,6 +503,95 @@ impl Store {
             requests: row.get("requests"),
         })
     }
+
+    // ------------------------------------------------------------------ insights cache
+    /// Insert or update the cached insight for `(scope_key, data_hash)`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn save_insight(
+        &self,
+        scope_key: &str,
+        data_hash: &str,
+        scope: &str,
+        symbol: Option<&str>,
+        insight_json: &str,
+        score: f64,
+        source: &str,
+        generated_at: &str,
+    ) -> Result<(), CoreError> {
+        sqlx::query(
+            "INSERT INTO insights (scope_key, data_hash, scope, symbol, insight_json, score, source, generated_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(scope_key, data_hash) DO UPDATE SET
+               insight_json = excluded.insight_json,
+               score = excluded.score,
+               source = excluded.source,
+               generated_at = excluded.generated_at,
+               updated_at = excluded.updated_at",
+        )
+        .bind(scope_key)
+        .bind(data_hash)
+        .bind(scope)
+        .bind(symbol)
+        .bind(insight_json)
+        .bind(score)
+        .bind(source)
+        .bind(generated_at)
+        .bind(Utc::now().to_rfc3339())
+        .execute(&self.pool)
+        .await
+        .map_err(|e| db_err("insight save", e))?;
+        Ok(())
+    }
+
+    pub async fn get_insight(
+        &self,
+        scope_key: &str,
+        data_hash: &str,
+    ) -> Result<Option<InsightCacheRow>, CoreError> {
+        let row = sqlx::query(
+            "SELECT scope_key, data_hash, scope, symbol, insight_json, score, source, generated_at, updated_at
+             FROM insights WHERE scope_key = ? AND data_hash = ?",
+        )
+        .bind(scope_key)
+        .bind(data_hash)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| db_err("insight get", e))?;
+        Ok(row.as_ref().map(map_insight_row))
+    }
+
+    pub async fn latest_insight(
+        &self,
+        scope_key: &str,
+    ) -> Result<Option<InsightCacheRow>, CoreError> {
+        let row = sqlx::query(
+            "SELECT scope_key, data_hash, scope, symbol, insight_json, score, source, generated_at, updated_at
+             FROM insights WHERE scope_key = ? ORDER BY updated_at DESC, rowid DESC LIMIT 1",
+        )
+        .bind(scope_key)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| db_err("insight latest", e))?;
+        Ok(row.as_ref().map(map_insight_row))
+    }
+
+    /// Keep the newest `keep` cache rows per scope (bounds the local DB).
+    pub async fn prune_insights(&self, keep: i64) -> Result<(), CoreError> {
+        let keep = keep.clamp(1, 50);
+        sqlx::query(
+            "DELETE FROM insights WHERE rowid NOT IN (
+                SELECT rowid FROM (
+                    SELECT rowid, ROW_NUMBER() OVER (PARTITION BY scope_key ORDER BY updated_at DESC, rowid DESC) AS rn
+                    FROM insights
+                ) WHERE rn <= ?
+            )",
+        )
+        .bind(keep)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| db_err("insight prune", e))?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -646,6 +775,60 @@ mod tests {
             Some("{}")
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn insights_roundtrip_upsert_and_prune() {
+        let store = memory().await;
+        for i in 0..6 {
+            store
+                .save_insight(
+                    "VCB",
+                    &format!("hash-{i}"),
+                    "symbol",
+                    Some("VCB"),
+                    &format!("{{\"summary\":\"{i}\"}}"),
+                    55.0,
+                    if i % 2 == 0 { "template" } else { "local:fast" },
+                    "2026-12-18T04:00:00Z",
+                )
+                .await
+                .unwrap();
+        }
+        store
+            .save_insight(
+                "VCB",
+                "hash-5",
+                "symbol",
+                Some("VCB"),
+                "{\"summary\":\"updated\"}",
+                60.0,
+                "local:quality",
+                "2026-12-18T04:01:00Z",
+            )
+            .await
+            .unwrap();
+        let got = store.get_insight("VCB", "hash-5").await.unwrap().unwrap();
+        assert_eq!(got.source, "local:quality");
+        assert!(got.insight_json.contains("updated"));
+        let latest = store.latest_insight("VCB").await.unwrap().unwrap();
+        assert_eq!(latest.data_hash, "hash-5");
+        assert!(store.get_insight("VCB", "missing").await.unwrap().is_none());
+
+        store.prune_insights(2).await.unwrap();
+        let mut kept = 0;
+        for i in 0..6 {
+            if store
+                .get_insight("VCB", &format!("hash-{i}"))
+                .await
+                .unwrap()
+                .is_some()
+            {
+                kept += 1;
+            }
+        }
+        assert_eq!(kept, 2);
+        assert!(store.get_insight("VCB", "hash-5").await.unwrap().is_some());
     }
 
     fn uuid_like() -> u128 {
