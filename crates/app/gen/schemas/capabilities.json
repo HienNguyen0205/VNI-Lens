@@ -1,0 +1,1 @@
+{"default":{"identifier":"default","description":"Quyền mặc định cho cửa sổ chính: chỉ gọi lệnh nội bộ và nghe sự kiện từ Rust.","local":true,"windows":["main"],"permissions":["core:default"]}}

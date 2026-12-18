@@ -1,0 +1,280 @@
+@import "tailwindcss";
+@import "@fontsource-variable/inter";
+@import "@fontsource-variable/jetbrains-mono";
+
+:root,
+[data-theme="dark"] {
+  --background: #070c16;
+  --surface: #0a1120;
+  --card: #0e1729;
+  --card-2: #13203a;
+  --foreground: #e7eef9;
+  --muted: #16233a;
+  --muted-foreground: #8ea0ba;
+  --border: #1c2a42;
+  --border-strong: #2a3c5a;
+  --primary: #2dd4bf;
+  --primary-foreground: #032a27;
+  --accent: #1a2b46;
+  --accent-foreground: #e7eef9;
+  --up: #34d399;
+  --down: #fb7185;
+  --flat: #94a3b8;
+  --warn: #fbbf24;
+  --warn-soft: rgba(251, 191, 36, 0.11);
+  --up-soft: rgba(52, 211, 153, 0.14);
+  --down-soft: rgba(251, 113, 133, 0.14);
+  --ring: rgba(45, 212, 191, 0.55);
+  --shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.03), 0 10px 30px rgba(0, 0, 0, 0.28);
+  --chart-grid: rgba(148, 163, 184, 0.08);
+  color-scheme: dark;
+}
+
+[data-theme="light"] {
+  --background: #f1f4f9;
+  --surface: #e8edf5;
+  --card: #ffffff;
+  --card-2: #f5f8fc;
+  --foreground: #0b1526;
+  --muted: #eef2f8;
+  --muted-foreground: #5a6b84;
+  --border: #d9e1ed;
+  --border-strong: #c1cede;
+  --primary: #0f9e8d;
+  --primary-foreground: #ffffff;
+  --accent: #e3f3f1;
+  --accent-foreground: #0b1526;
+  --up: #059669;
+  --down: #dc2626;
+  --flat: #64748b;
+  --warn: #b45309;
+  --warn-soft: rgba(217, 119, 6, 0.12);
+  --up-soft: rgba(5, 150, 105, 0.11);
+  --down-soft: rgba(220, 38, 38, 0.1);
+  --ring: rgba(15, 158, 141, 0.45);
+  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.05), 0 6px 18px rgba(15, 23, 42, 0.04);
+  --chart-grid: rgba(15, 23, 42, 0.07);
+  color-scheme: light;
+}
+
+@theme inline {
+  --font-sans: "Inter Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  --color-background: var(--background);
+  --color-surface: var(--surface);
+  --color-card: var(--card);
+  --color-card-2: var(--card-2);
+  --color-foreground: var(--foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-up: var(--up);
+  --color-down: var(--down);
+  --color-flat: var(--flat);
+  --color-warn: var(--warn);
+  --color-warn-soft: var(--warn-soft);
+  --color-up-soft: var(--up-soft);
+  --color-down-soft: var(--down-soft);
+  --color-ring: var(--ring);
+
+  --radius-xl: 0.875rem;
+  --radius-2xl: 1.125rem;
+  --shadow-card: var(--shadow-card);
+}
+
+@layer base {
+  * {
+    border-color: var(--border);
+  }
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    margin: 0;
+    background: var(--background);
+    color: var(--foreground);
+    font-family: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
+    font-feature-settings: "cv11", "ss01";
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    overflow: hidden;
+  }
+  ::selection {
+    background: color-mix(in oklab, var(--primary) 35%, transparent);
+  }
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--border-strong) transparent;
+  }
+  *::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  *::-webkit-scrollbar-thumb {
+    background: var(--border-strong);
+    border-radius: 999px;
+  }
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  button {
+    cursor: pointer;
+  }
+  button:disabled {
+    cursor: not-allowed;
+  }
+  input,
+  select,
+  textarea {
+    font: inherit;
+  }
+}
+
+@utility num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+}
+
+@utility panel {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-card);
+}
+
+@utility subtle-grid {
+  background-image:
+    linear-gradient(to right, var(--chart-grid) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--chart-grid) 1px, transparent 1px);
+  background-size: 28px 28px;
+}
+
+@keyframes flash-up {
+  0% {
+    background-color: var(--up-soft);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+@keyframes flash-down {
+  0% {
+    background-color: var(--down-soft);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+@keyframes fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes shimmer {
+  0% {
+    background-position: -400px 0;
+  }
+  100% {
+    background-position: 400px 0;
+  }
+}
+
+@keyframes ping-soft {
+  0% {
+    transform: scale(1);
+    opacity: 0.6;
+  }
+  80%,
+  100% {
+    transform: scale(2.2);
+    opacity: 0;
+  }
+}
+
+.flash-up {
+  animation: flash-up 950ms ease-out;
+}
+
+.flash-down {
+  animation: flash-down 950ms ease-out;
+}
+
+.fade-up {
+  animation: fade-up 260ms ease-out both;
+}
+
+.skeleton {
+  background: linear-gradient(90deg, var(--muted) 0%, var(--card-2) 50%, var(--muted) 100%);
+  background-size: 400px 100%;
+  animation: shimmer 1.4s linear infinite;
+  border-radius: 6px;
+}
+
+.status-dot {
+  position: relative;
+  display: inline-flex;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+}
+
+.status-dot::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  background: inherit;
+  animation: ping-soft 1.8s cubic-bezier(0, 0, 0.2, 1) infinite;
+}
+
+/* Overview grid (react-grid-layout) theme overrides */
+.overview-grid .react-grid-placeholder {
+  background: var(--primary);
+  opacity: 0.18;
+  border-radius: var(--radius-xl);
+}
+.overview-grid .react-grid-item > .react-resizable-handle {
+  width: 18px;
+  height: 18px;
+  opacity: 0.65;
+  z-index: 2;
+}
+.overview-grid .react-grid-item > .react-resizable-handle.react-resizable-handle-se {
+  background-image: linear-gradient(
+    135deg,
+    transparent 0 48%,
+    var(--muted-foreground) 48% 55%,
+    transparent 55% 66%,
+    var(--muted-foreground) 66% 73%,
+    transparent 73%
+  );
+  background-size: 11px 11px;
+  background-position: bottom right;
+  background-repeat: no-repeat;
+  padding: 0 2px 2px 0;
+}
+.overview-grid .react-grid-item > .react-resizable-handle:hover {
+  opacity: 1;
+}
+.overview-grid .react-grid-item.react-draggable-dragging .panel,
+.overview-grid .react-grid-item.resizing .panel {
+  border-color: var(--primary);
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.35);
+}

@@ -1,0 +1,171 @@
+# VN Market Copilot
+
+Ứng dụng desktop cục bộ để theo dõi và phân tích chứng khoán Việt Nam: bảng giá realtime, chi tiết mã với nến/chỉ báo kỹ thuật, tổng quan thị trường và trợ lý AI (Claude) có dẫn nguồn dữ liệu.
+
+> **Miễn trừ trách nhiệm:** ứng dụng chỉ cung cấp thông tin và phân tích kỹ thuật mang tính tham khảo, **không phải khuyến nghị đầu tư**. Nội dung do AI tạo có thể sai sót. Dữ liệu ở chế độ Demo là dữ liệu mô phỏng. Ứng dụng không đặt lệnh và không kết nối tài khoản chứng khoán.
+
+## Tính năng
+
+- **Tổng quan thị trường**: VN-Index, VN30, HNX-Index, UPCoM-Index; độ rộng thị trường (tăng/giảm/đứng, trần/sàn); thanh khoản; khối ngoại (ròng theo phiên, top mua/bán ròng); bản đồ nhiệt ngành dạng treemap (squarified); top 5 tăng/giảm mạnh nhất. Các thẻ có thể kéo/thả, đổi kích thước và bố cục được lưu cục bộ (`layout_overview`).
+- **Danh mục theo dõi**: giá, % thay đổi, khối lượng, sparkline, nhấp nháy xanh/đỏ theo tick, kéo để sắp xếp, tìm kiếm và thêm mã.
+- **Chi tiết mã**: biểu đồ nến + khối lượng (TradingView Lightweight Charts) với SMA/EMA/Bollinger/VWAP, RSI, MACD; chỉ báo tính hoàn toàn trong Rust (SMA/EMA/RSI/MACD/Bollinger/ATR/VWAP/Volume Profile); sổ lệnh; tab Cơ bản; tab Tin tức & sự kiện; tab Chỉ báo.
+- **Trợ lý AI (Claude)**: nút **“Phân tích mã này”** trả kết quả có cấu trúc (xu hướng, hỗ trợ/kháng cự, kịch bản tăng/cơ sở/giảm kèm điều kiện vô hiệu hoá, độ tin cậy, rủi ro, dữ liệu đã dùng/thiếu, thời điểm dữ liệu, miễn trừ trách nhiệm), stream tiến trình và công cụ dữ liệu; hội thoại theo ngữ cảnh mã; lịch sử phân tích lưu trong SQLite; ước tính chi phí mỗi lần chạy và ngân sách ngày.
+- **Tiện ích**: bảng lệnh Ctrl+K, phím tắt Alt+1…4, Ctrl+Shift+T đổi sáng/tối; giao diện tối mặc định, hỗ trợ giao diện sáng; chuỗi giao diện tiếng Việt; trạng thái loading/empty/error/dữ liệu cũ.
+
+## Kiến trúc
+
+```
+React + TypeScript + Tailwind + shadcn/ui (Tauri WebView)
+        │  invoke() / Tauri Channel (stream AI) / event sidecar-status
+        ▼
+crates/app   Tauri 2: commands, giám sát sidecar, keychain, cấu hình mô hình
+   ├── crates/data ───► sidecar FastAPI (127.0.0.1, X-Sidecar-Token) ──► vnstock 6.x
+   │     rate limiter 60 req/phút dùng chung, cache TTL, coalescing, SQLite (sqlx)
+   ├── crates/ai ─────► Anthropic Messages API (SSE, tool use, prompt caching)
+   ├── crates/indicators  SMA, EMA, RSI, MACD, Bollinger, ATR, VWAP, Volume Profile
+   └── crates/core    domain models, trait MarketDataProvider, lỗi chuẩn hoá
+```
+
+- **Rust core/data/app**: trait `MarketDataProvider` cho phép đổi nguồn dữ liệu; `ResilientProvider` bọc `SidecarClient` bằng token bucket 60 req/phút toàn ứng dụng, ưu tiên (mã đang mở > watchlist > nền), coalescing request trùng, cache TTL theo loại dữ liệu, thử lại/backoff khi bị giới hạn và trả dữ liệu cũ (stale) khi nguồn lỗi.
+- **Sidecar Python** (`sidecar/`): FastAPI + vnstock, chỉ nghe `127.0.0.1`, xác thực bằng token ngẫu nhiên mỗi lần khởi động (trừ `/health`). Tauri spawn, health-check và tự khởi động lại với backoff khi lỗi.
+- **SQLite**: lưu `watchlist`, `settings`, `analyses`, `candles`, `llm_usage` trong thư mục app data của hệ điều hành.
+
+### Điểm khác biệt của vnstock v6 (quan trọng)
+
+vnstock v5 (nguồn `KBS`, một khoá community 60 rpm) đã bị gỡ bỏ cuối năm 2026; bản v6 dùng **khoá Open API riêng cho từng nguồn** và không còn nguồn KBS:
+
+| Nguồn | Biến môi trường | Ghi chú |
+| --- | --- | --- |
+| FHSC (ưu tiên) | `FHSC_API_KEY` | Bảng giá, độ rộng, ngành, cơ bản |
+| SSI | `SSI_API_KEY`, `SSI_API_SECRET` | Nến, chỉ số, danh sách mã, khối ngoại |
+| DNSE | `DNSE_API_KEY`, `DNSE_API_SECRET` | Nến, chỉ số, sổ lệnh, khối ngoại |
+| TCBS | `TCBS_API_KEY` | Bảng giá, nến |
+
+- Thứ tự ưu tiên mặc định `fhsc,ssi,dnse,tcbs`, đổi được bằng `VN_COPILOT_SOURCES` hoặc trong Cài đặt; ứng dụng tự chuyển nguồn khi một nguồn lỗi.
+- vnstock v6 không có route tin tức; ở chế độ dữ liệu thật, tab “Tin tức & sự kiện” dùng sự kiện doanh nghiệp làm nguồn thay thế (được gắn nhãn loại sự kiện).
+- Chế độ **Demo** (`VN_COPILOT_DEMO=1` hoặc khi chưa có khoá nguồn) sinh dữ liệu mô phỏng xác định, mọi envelope mang `meta.demo = true`, `source = "demo"` và UI hiển thị nhãn Demo. Demo chỉ hỗ trợ khung `1D`/`1W`.
+
+## Yêu cầu hệ thống
+
+- Node.js 22+ và npm
+- Rust stable (edition 2021) với `rustfmt`, `clippy`; trên Windows cần MSVC Build Tools (hoặc toolchain GNU + MinGW như môi trường phát triển gốc)
+- Python 3.12+ (cho sidecar ở chế độ phát triển)
+- Linux: gói hệ thống cho Tauri (`libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libsoup-3.0-dev`, `libappindicator3-dev`, `librsvg2-dev`, `patchelf`)
+
+## Chạy nhanh (chế độ Demo)
+
+```powershell
+# 1. Cài phụ thuộc frontend
+npm install
+
+# 2. Tạo venv cho sidecar và cài phụ thuộc
+python -m venv sidecar\.venv
+sidecar\.venv\Scripts\python.exe -m pip install -r sidecar\requirements-dev.txt
+# macOS/Linux:
+# python3 -m venv sidecar/.venv && sidecar/.venv/bin/pip install -r sidecar/requirements-dev.txt
+
+# 3. Chạy ứng dụng (Vite + Tauri; Tauri tự chạy sidecar bằng Python trong sidecar/.venv)
+npm run tauri dev
+```
+
+Nếu chưa có khoá nguồn dữ liệu nào, ứng dụng tự dùng **Demo**. Có thể ép chế độ trong **Cài đặt → Chế độ dữ liệu** hoặc biến môi trường `VN_COPILOT_DEMO=1` (demo) / `0` (bắt buộc dữ liệu thật).
+
+Chạy sidecar thủ công để kiểm tra:
+
+```powershell
+cd sidecar
+..\sidecar\.venv\Scripts\python.exe -m app.main --port 8765 --demo --print-token
+# gọi thử: curl -H "X-Sidecar-Token: <token>" "http://127.0.0.1:8765/market/overview?..." (token lấy từ biến VN_COPILOT_TOKEN)
+```
+
+## Dữ liệu thật với vnstock v6
+
+1. Cài vnstock 6.x vào venv sidecar (vnstock nằm trên index riêng, không có trên PyPI):
+
+   ```powershell
+   sidecar\.venv\Scripts\python.exe -m pip install --extra-index-url https://vnstocks.com/api/packages "vnstock>=6,<7"
+   ```
+
+2. Đăng ký khoá Open API tại [vnstocks.com](https://vnstocks.com) cho từng nguồn bạn muốn dùng (FHSC, SSI, DNSE, TCBS).
+3. Mở ứng dụng → **Cài đặt → Nguồn dữ liệu thị trường**, dán khoá và bấm Lưu. Khoá được lưu trong **kho bảo mật của hệ điều hành** (Windows Credential Manager / macOS Keychain / Linux Secret Service) và chỉ truyền vào tiến trình sidecar qua biến môi trường. Thay đổi khoá hoặc chế độ dữ liệu sẽ tự khởi động lại sidecar.
+   - Khi phát triển, có thể đặt khoá bằng biến môi trường thay cho keychain (`FHSC_API_KEY`, `SSI_API_KEY`, `SSI_API_SECRET`, `DNSE_API_KEY`, `DNSE_API_SECRET`, `TCBS_API_KEY`).
+
+## Cấu hình Claude AI
+
+1. Tạo Anthropic API key tại [console.anthropic.com](https://console.anthropic.com).
+2. Mở **Cài đặt → Trợ lý AI (Claude)**, dán khoá và bấm Lưu (lưu keychain với tên `ANTHROPIC_API_KEY`; khi phát triển có thể dùng biến môi trường cùng tên).
+3. Chọn mô hình và bảng giá theo tác vụ trong [`config/models.toml`](config/models.toml):
+   - `analysis` (phân tích có cấu trúc), `chat` (hỏi đáp) và `quick` (tác vụ nhanh) — mỗi tác vụ có `model`, `max_tokens`; giá `input_per_mtok`, `output_per_mtok`, `cache_read_per_mtok`, `cache_write_per_mtok`.
+   - `default_daily_budget_usd` (mặc định 2.0 USD) và ngân sách ngày có thể chỉnh trong Cài đặt; đặt 0 để chặn mọi yêu cầu AI. Ngày được tính theo múi giờ Việt Nam (UTC+7). Khi dùng bản đóng gói, file này được bundle làm resource; có thể ghi đè đường dẫn bằng `VN_COPILOT_MODELS_CONFIG`.
+   - **Lưu ý**: ID mô hình trong file cấu hình phải là mô hình tài khoản Anthropic của bạn được phép dùng. Giá trong file chỉ dùng để ước tính chi phí.
+4. Cách hoạt động: `crates/ai` gọi Messages API qua SSE, dùng 7 công cụ dữ liệu (`get_quote`, `get_ohlcv`, `get_financials`, `get_indicators`, `get_news`, `get_market_breadth`, `get_foreign_flow`), luôn tính chỉ báo trong Rust rồi truyền số liệu đã tính cho Claude, đánh dấu prompt caching trên system prompt + khối ngữ cảnh dữ liệu, và ép công cụ `submit_analysis` để lấy JSON có cấu trúc. Mỗi lần chạy hiển thị mô hình, token và chi phí ước tính. Phân tích được lưu vào SQLite; hội thoại lưu trong bộ nhớ phiên làm việc.
+
+## Đóng gói
+
+```powershell
+# 1. (Tuỳ chọn) Đóng gói sidecar thành 1 file thực thi bằng PyInstaller
+sidecar\.venv\Scripts\python.exe -m pip install pyinstaller
+sidecar\.venv\Scripts\python.exe scripts\build_sidecar.py
+# → sidecar\dist\vn-copilot-sidecar.exe (macOS/Linux: sidecar/dist/vn-copilot-sidecar)
+
+# 2. Build ứng dụng desktop
+npm run tauri build
+```
+
+- Cài vnstock vào venv **trước khi** chạy `build_sidecar.py` nếu muốn bản đóng gói phục vụ dữ liệu thật; bản không có vnstock vẫn chạy được ở chế độ Demo.
+- Ứng dụng tìm sidecar theo thứ tự: biến môi trường `VN_COPILOT_SIDECAR_BIN` → file `vn-copilot-sidecar(.exe)` cạnh executable hoặc trong thư mục resource → chế độ phát triển dùng `sidecar/app/main.py` với Python trong `sidecar/.venv` (hoặc `VN_COPILOT_PYTHON`).
+- Khi chưa có sidecar đóng gói trong bundle, sao chép `sidecar/dist/vn-copilot-sidecar(.exe)` cạnh executable của ứng dụng (hoặc đặt `VN_COPILOT_SIDECAR_BIN`).
+
+## Kiểm thử & chất lượng
+
+```powershell
+npm run typecheck          # TypeScript strict
+npm test                   # Vitest: format, sparkline, treemap, lưu bố cục tổng quan
+npm run build              # Vite production build
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace     # core, data (unit + mock sidecar), indicators, ai (mock Claude SSE), app
+
+cd sidecar
+..\sidecar\.venv\Scripts\python.exe -m pytest -q   # API FastAPI + mapper vnstock (mock)
+```
+
+CI ở [`.github/workflows/ci.yml`](.github/workflows/ci.yml) chạy: frontend (typecheck/test/build), sidecar (pytest) và ma trận Rust trên Ubuntu / Windows / macOS (fmt, clippy `-D warnings`, test, build app với `--features custom-protocol`).
+
+## Bảo mật & quyền riêng tư
+
+- Khoá API chỉ nằm trong kho bảo mật hệ điều hành (hoặc biến môi trường khi phát triển); không ghi log, không gửi về webview (chỉ trả trạng thái đã cấu hình).
+- Sidecar chỉ bind `127.0.0.1` và yêu cầu header `X-Sidecar-Token` ngẫu nhiên mỗi lần khởi động.
+- Ứng dụng không gửi dữ liệu cá nhân ra ngoài. Khi bạn chạy phân tích/trò chuyện AI, dữ liệu thị trường liên quan của mã được gửi tới Anthropic bằng khoá của bạn; truy vấn thị trường được gửi tới nguồn vnstock bạn chọn.
+- Bộ nhớ cục bộ: SQLite trong thư mục app data (`vn-market-copilot.db`), giao diện lưu trong localStorage/`settings`.
+
+## Phím tắt
+
+| Phím | Hành động |
+| --- | --- |
+| `Ctrl/Cmd + K` | Mở bảng lệnh nhanh (tìm mã, chuyển trang, đổi giao diện, làm mới, khởi động lại sidecar) |
+| `Alt + 1…4` | Tổng quan / Danh mục / Chi tiết mã / Cài đặt |
+| `Ctrl/Cmd + Shift + T` | Đổi giao diện tối/sáng |
+
+Bố cục trang Tổng quan: kéo **tiêu đề thẻ** để sắp xếp, kéo **góc dưới bên phải** để đổi kích thước; bố cục tự lưu. Nút **Đặt lại bố cục tổng quan** nằm trong Cài đặt.
+
+## Cấu trúc thư mục
+
+```
+crates/
+  core/        kiểu dữ liệu domain, trait MarketDataProvider, CoreError
+  data/        SidecarClient, rate limiter, cache TTL, coalescing, SQLite Store
+  indicators/  SMA, EMA, RSI, MACD, Bollinger, ATR, VWAP, Volume Profile
+  ai/          Claude SSE client, tool use, prompt caching, ngân sách, phân tích
+  app/         Tauri 2: main, commands, ai_commands, supervisor, keychain, state
+src/           React + TypeScript: views, components, hooks, store, lib
+sidecar/       FastAPI + vnstock v6 provider + demo provider + pytest
+config/        models.toml (mô hình, giá, ngân sách mặc định)
+scripts/       build_sidecar.py (PyInstaller), gen_icons.py
+docs/PLAN.md   kế hoạch & quyết định thiết kế
+```
+
+## Giới hạn đã biết
+
+- Chưa kiểm thử trực tiếp với khoá nguồn vnstock thật hoặc khoá Anthropic thật trong quá trình phát triển này; các luồng đó được kiểm thử bằng mock/wiremock (sidecar FastAPI test client, mock Claude SSE) và chế độ Demo.
+- Ứng dụng không đặt lệnh, không có tài khoản người dùng, không telemetry, không đồng bộ đám mây.

@@ -1,0 +1,12 @@
+[package]
+name = "vni-copilot-indicators"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+vni-copilot-core = { path = "../core" }
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

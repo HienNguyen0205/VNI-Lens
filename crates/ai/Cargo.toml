@@ -1,0 +1,23 @@
+[package]
+name = "vni-copilot-ai"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+vni-copilot-core = { path = "../core" }
+vni-copilot-data = { path = "../data" }
+vni-copilot-indicators = { path = "../indicators" }
+chrono.workspace = true
+futures-util.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml = "1"
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true
+tokio.workspace = true
+wiremock = "0.6"

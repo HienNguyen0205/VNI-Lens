@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="vi" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark light" />
+    <title>VN Market Copilot</title>
+    <link rel="icon" type="image/png" href="/icon.png" />
+    <script>
+      // Dark mode is the default; a stored light preference is applied before React mounts.
+      try {
+        if (localStorage.getItem("vni-theme") === "light") document.documentElement.dataset.theme = "light";
+      } catch {}
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

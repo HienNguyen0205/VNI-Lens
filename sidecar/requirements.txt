@@ -1,0 +1,6 @@
+fastapi>=0.115
+uvicorn>=0.32
+pydantic>=2.9
+# Real data source (vnstock 6.x lives on its own package index, not PyPI):
+#   pip install --extra-index-url https://vnstocks.com/api/packages vnstock>=6,<7
+# In demo mode (VN_COPILOT_DEMO=1) vnstock is not needed.

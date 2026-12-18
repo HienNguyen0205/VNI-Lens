@@ -1,0 +1,31 @@
+[package]
+name = "vni-copilot-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "vn-market-copilot"
+path = "src/main.rs"
+
+[features]
+# Enabled by `tauri build` / `tauri dev`: embeds the built frontend instead of loading devUrl.
+custom-protocol = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+vni-copilot-core = { path = "../core" }
+vni-copilot-data = { path = "../data" }
+vni-copilot-indicators = { path = "../indicators" }
+vni-copilot-ai = { path = "../ai" }
+tauri = { version = "2", features = [] }
+tokio = { workspace = true, features = ["process", "io-util", "fs"] }
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+tracing.workspace = true
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+keyring = "4"
