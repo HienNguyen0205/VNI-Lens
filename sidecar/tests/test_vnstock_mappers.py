@@ -1,11 +1,13 @@
 """Pure mapper tests for the vnstock provider. No network, no vnstock calls."""
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 
 import pytest
 
-from app.providers.base import ProviderError
+from app.models import ForeignFlow, envelope
+from app.providers.base import ProviderError, now_utc
 from app.providers.vnstock_provider import (
     VnstockProvider,
     bars_from_df,
@@ -280,3 +282,90 @@ def test_classify_error_names() -> None:
     assert VnstockProvider._classify(CredentialError()) == "credential"
     assert VnstockProvider._classify(RateLimitedError()) == "rate_limit"
     assert VnstockProvider._classify(NetworkError()) == "other"
+
+
+def test_classify_policy_and_auth_errors() -> None:
+    class PolicyError(Exception):
+        code = "VNSTOCK_OAPI_POLICY"
+        kind = "policy"
+
+    class AuthError(Exception):
+        kind = "auth"
+
+    class SourceError(Exception):
+        code = "VNSTOCK_SOURCE_ERROR"
+        context = {"source_code": "AUTH_KEY_INVALID", "http_status": 401}
+
+    assert VnstockProvider._classify(PolicyError("x")) == "policy"
+    assert VnstockProvider._classify(AuthError("x")) == "credential"
+    assert VnstockProvider._classify(SourceError("x")) == "credential"
+
+
+def test_run_maps_policy_error_to_actionable_key_message() -> None:
+    p = _bare_provider(["fhsc"], ["fhsc"])
+
+    class PolicyError(Exception):
+        code = "VNSTOCK_OAPI_POLICY"
+        kind = "policy"
+
+    def fn(_source: str):
+        raise PolicyError("Request không được nhắc tên thư viện hay dự án (code=VNSTOCK_OAPI_POLICY)")
+
+    with pytest.raises(ProviderError) as exc:
+        p._run("ohlcv", fn)
+    assert exc.value.code == "KEY_POLICY_BLOCKED"
+    assert exc.value.status == 400 and not exc.value.retryable
+    assert "vnstocks.com" in exc.value.message
+    assert "invest.fhsc.com.vn" in exc.value.message
+
+
+def test_run_maps_auth_error_and_falls_back() -> None:
+    p = _bare_provider(["fhsc", "ssi"], ["fhsc", "ssi"])
+
+    class SourceError(Exception):
+        code = "VNSTOCK_SOURCE_ERROR"
+        context = {"source_code": "AUTH_KEY_INVALID", "http_status": 401}
+
+    calls: list[str] = []
+
+    def mixed(source: str):
+        calls.append(source)
+        if source == "fhsc":
+            raise SourceError("fhsc báo lỗi AUTH_KEY_INVALID: API key is not valid.")
+        return "ok"
+
+    assert p._run("ohlcv", mixed)[0] == "ok"
+    assert calls == ["fhsc", "ssi"]
+
+    with pytest.raises(ProviderError) as exc:
+        p._run("ohlcv", lambda _s: (_ for _ in ()).throw(SourceError("AUTH_KEY_INVALID")))
+    assert exc.value.code == "AUTH_KEY_INVALID"
+    assert exc.value.status == 401 and not exc.value.retryable
+    assert "fhsc" in exc.value.message and "ssi" in exc.value.message
+
+
+def test_key_errors_are_not_masked_in_overview_or_financials() -> None:
+    p = _bare_provider(["fhsc"], ["fhsc"])
+    err = ProviderError("AUTH_KEY_INVALID", "bad key", status=401)
+
+    async def fail(*_args: object, **_kwargs: object):
+        raise err
+
+    async def empty_foreign():
+        return envelope(ForeignFlow(), source="vnstock", fetched_at=now_utc())
+
+    p.quotes = fail
+    p.breadth = fail
+    p._screener = fail
+    p.foreign_flow = empty_foreign
+    with pytest.raises(ProviderError) as exc:
+        asyncio.run(p.overview())
+    assert exc.value.code == "AUTH_KEY_INVALID"
+
+    async def fail_run(*_args: object, **_kwargs: object):
+        raise ProviderError("KEY_POLICY_BLOCKED", "bad key", status=400)
+
+    p._arun = fail_run
+    with pytest.raises(ProviderError) as exc:
+        asyncio.run(p.financials("FPT"))
+    assert exc.value.code == "KEY_POLICY_BLOCKED"

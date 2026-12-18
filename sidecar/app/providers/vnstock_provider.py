@@ -72,6 +72,8 @@ ROUTE_SOURCES: dict[str, tuple[str, ...]] = {
     "equity_list": ("ssi", "dnse"),
 }
 
+KEY_ERROR_CODES = ("AUTH_KEY_INVALID", "KEY_POLICY_BLOCKED")
+
 SECTOR_NAMES: dict[str, str] = {
     "banks": "Ngân hàng",
     "securities": "Chứng khoán",
@@ -555,18 +557,34 @@ class VnstockProvider(MarketDataProvider):
     def _classify(exc: Exception) -> str:
         name = type(exc).__name__.lower()
         code = str(getattr(exc, "code", "") or "").upper()
-        if "credential" in name or "credential" in code or "auth" in code and "missing" in code:
+        kind = str(getattr(exc, "kind", "") or "").lower()
+        context = getattr(exc, "context", None)
+        context = context if isinstance(context, dict) else {}
+        source_code = str(context.get("source_code", "") or "").upper()
+        status = context.get("http_status")
+        if kind == "policy" or "policy" in name or "POLICY" in code:
+            return "policy"
+        if (
+            kind == "auth"
+            or "auth" in name
+            or "credential" in name
+            or "credential" in code
+            or "AUTH" in source_code
+            or status in (401, 403)
+        ):
             return "credential"
-        if "ratelimit" in name or "rate_limit" in code:
+        if kind == "rate_limit" or "ratelimit" in name or "rate_limit" in code:
             return "rate_limit"
-        if "input" in name or code.startswith("VNSTOCK_INPUT"):
+        if kind == "input" or "input" in name or code.startswith("VNSTOCK_INPUT"):
             return "input"
         return "other"
 
     def _run(self, route: str, fn: Callable[[str], Any]) -> tuple[Any, str, str]:
         """Run ``fn(source)`` over candidate sources. Returns (result, source, note)."""
         skipped: list[str] = []
+        failed_sources: list[str] = []
         last_err: Optional[Exception] = None
+        last_kind = "other"
         for source in self._candidates(route):
             try:
                 result = fn(source)
@@ -579,8 +597,32 @@ class VnstockProvider(MarketDataProvider):
                 if kind == "input":
                     raise ProviderError("UPSTREAM_BAD_REQUEST", str(exc)[:300], status=400) from exc
                 skipped.append(f"{source}({kind})")
-                last_err = exc
-        raise ProviderError("UPSTREAM_ERROR", f"Tất cả nguồn lỗi cho {route}: {str(last_err)[:250] if last_err else 'không rõ'}", status=502, retryable=True)
+                failed_sources.append(source)
+                last_err, last_kind = exc, kind
+        detail = str(last_err)[:250] if last_err else "không rõ"
+        names = ", ".join(failed_sources) or "nguồn dữ liệu"
+        if last_kind == "policy":
+            raise ProviderError(
+                "KEY_POLICY_BLOCKED",
+                f"Khoá hoặc request của nguồn {names} bị vnstock từ chối theo chính sách ({detail}). "
+                "Khoá tài khoản vnstocks.com (dạng vnstock_...) không dùng được làm khoá nguồn dữ liệu; "
+                "hãy tạo khoá Open API riêng của nguồn (với FHSC: invest.fhsc.com.vn/quan-ly-api) "
+                "rồi lưu lại trong Cài đặt.",
+                status=400,
+            )
+        if last_kind == "credential":
+            raise ProviderError(
+                "AUTH_KEY_INVALID",
+                f"Nguồn {names} từ chối khoá hoặc khoá không hợp lệ ({detail}). "
+                "Kiểm tra lại khoá trong Cài đặt (với FHSC: tạo API Key tại invest.fhsc.com.vn/quan-ly-api).",
+                status=401,
+            )
+        raise ProviderError(
+            "UPSTREAM_ERROR",
+            f"Tất cả nguồn lỗi cho {route}: {detail}",
+            status=502,
+            retryable=True,
+        )
 
     async def _arun(self, route: str, fn: Callable[[str], Any]) -> tuple[Any, str, str]:
         return await asyncio.to_thread(self._run, route, fn)
@@ -679,15 +721,22 @@ class VnstockProvider(MarketDataProvider):
         notes: list[str] = []
         summary_df = None
         ratio_df = None
+        key_err: Optional[ProviderError] = None
         try:
             summary_df, src, _ = await self._arun("summary", lambda s: self._market(s).equity(sym).summary(compat="v6"))
         except ProviderError as exc:
             notes.append(f"summary: {exc.code}")
+            if exc.code in KEY_ERROR_CODES:
+                key_err = exc
         try:
             ratio_df, src, _ = await self._arun("ratio", lambda s: self._vn.Fundamental(s).equity(sym).ratio(compat="v6"))
         except ProviderError as exc:
             notes.append(f"ratio: {exc.code}")
+            if exc.code in KEY_ERROR_CODES and key_err is None:
+                key_err = exc
         if summary_df is None and ratio_df is None:
+            if key_err is not None:
+                raise key_err
             raise ProviderError("NO_SOURCE_KEYS", "Không lấy được dữ liệu cơ bản (cần nguồn fhsc).", status=503)
         data = financials_from_frames(sym, summary_df, ratio_df, ts)
         if data.metrics.revenue_growth is None:
@@ -706,7 +755,7 @@ class VnstockProvider(MarketDataProvider):
             note = "vnstock 6 chưa có API tin tức; hiển thị sự kiện doanh nghiệp (nguồn " + src + ")"
             return envelope(items, source=src, fetched_at=ts, note=note)
         except ProviderError as exc:
-            if exc.code == "UPSTREAM_BAD_REQUEST":
+            if exc.code in ("UPSTREAM_BAD_REQUEST", *KEY_ERROR_CODES):
                 raise
             return envelope([], source="vnstock", fetched_at=ts,
                             note="vnstock 6 chưa có API tin tức và không lấy được sự kiện doanh nghiệp")
@@ -734,6 +783,7 @@ class VnstockProvider(MarketDataProvider):
         notes: list[str] = []
         points: list[ForeignFlowPoint] = []
         src_used = "vnstock"
+        key_err: Optional[ProviderError] = None
         try:
             df, src, _ = await self._arun(
                 "index_foreign_flow",
@@ -743,6 +793,8 @@ class VnstockProvider(MarketDataProvider):
             src_used = src
         except ProviderError as exc:
             notes.append(f"khối ngoại chỉ số: {exc.code}")
+            if exc.code in KEY_ERROR_CODES:
+                key_err = exc
         top_buy: list[SymbolFlow] = []
         top_sell: list[SymbolFlow] = []
         try:
@@ -751,6 +803,10 @@ class VnstockProvider(MarketDataProvider):
             src_used = src_used if src_used != "vnstock" else ssrc
         except ProviderError as exc:
             notes.append(f"top khối ngoại: {exc.code}")
+            if exc.code in KEY_ERROR_CODES and key_err is None:
+                key_err = exc
+        if not points and not top_buy and not top_sell and key_err is not None:
+            raise key_err
         buy = sum(p.buy_value for p in points)
         sell = sum(p.sell_value for p in points)
         net = sum(p.net_value for p in points)
@@ -767,16 +823,21 @@ class VnstockProvider(MarketDataProvider):
         ts = now_utc()
         notes: list[str] = []
         indices: list[Quote] = []
+        key_err: Optional[ProviderError] = None
         try:
             env = await self.quotes(list(INDEX_SYMBOLS))
             indices = env.data
         except ProviderError as exc:
             notes.append(f"chỉ số: {exc.code}")
+            if exc.code in KEY_ERROR_CODES:
+                key_err = exc
         try:
             breadth_env = await self.breadth()
             breadth = breadth_env.data
         except ProviderError as exc:
             notes.append(f"độ rộng: {exc.code}")
+            if exc.code in KEY_ERROR_CODES and key_err is None:
+                key_err = exc
             breadth = MarketBreadth(as_of=ts)
         foreign_env = await self.foreign_flow()
         screener_df = None
@@ -785,6 +846,8 @@ class VnstockProvider(MarketDataProvider):
             screener_df, src, _ = await self._screener()
         except ProviderError as exc:
             notes.append(f"screener: {exc.code}")
+            if exc.code in KEY_ERROR_CODES and key_err is None:
+                key_err = exc
         sectors = sectors_from_screener(screener_df) if screener_df is not None else []
         quotes_all = screener_quotes(screener_df, ts) if screener_df is not None else []
         liquidity = Liquidity(
@@ -802,6 +865,8 @@ class VnstockProvider(MarketDataProvider):
             top_losers=sorted(quotes_all, key=lambda q: q.change_pct)[:5],
         )
         if breadth.total == 0 and not quotes_all:
+            if key_err is not None:
+                raise key_err
             raise ProviderError("NO_SOURCE_KEYS", "Chưa có nguồn dữ liệu khả dụng cho tổng quan thị trường.", status=503)
         if foreign_env.meta.note:
             notes.append(foreign_env.meta.note)
@@ -827,7 +892,7 @@ class VnstockProvider(MarketDataProvider):
                     sector=SECTOR_NAMES.get(slug or "", slug),
                     is_index=False,
                 ))
-        except ProviderError:
+        except ProviderError as exc:
             try:
                 df, _, _ = await self._arun("equity_list", lambda s: self._vn.Reference(s).equity.list(compat="v6"))
                 for r in _records(df):
@@ -835,8 +900,11 @@ class VnstockProvider(MarketDataProvider):
                     if sym:
                         universe.append(SymbolInfo(symbol=sym.upper(), name=_clean_str(r.get("name")) or sym.upper(),
                                                    exchange=_clean_str(r.get("exchange")), sector=None, is_index=False))
-            except ProviderError:
-                pass
+            except ProviderError as fallback_exc:
+                if fallback_exc.code in KEY_ERROR_CODES:
+                    raise
+                if exc.code in KEY_ERROR_CODES:
+                    raise exc from None
         q = _normalize(query.strip())
         if not q:
             return envelope(universe[:20], source="vnstock", fetched_at=ts)

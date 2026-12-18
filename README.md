@@ -86,7 +86,7 @@ cd sidecar
    sidecar\.venv\Scripts\python.exe -m pip install --extra-index-url https://vnstocks.com/api/packages "vnstock>=6,<7"
    ```
 
-2. Đăng ký khoá Open API tại [vnstocks.com](https://vnstocks.com) cho từng nguồn bạn muốn dùng (FHSC, SSI, DNSE, TCBS).
+2. Đăng ký khoá Open API tại trang nhà cung cấp của từng nguồn bạn muốn dùng: FHSC ([invest.fhsc.com.vn/quan-ly-api](https://invest.fhsc.com.vn/quan-ly-api)), SSI ([developers.ssi.com.vn](https://developers.ssi.com.vn)), DNSE ([entradex.dnse.com.vn](https://entradex.dnse.com.vn/thong-tin-ca-nhan/light-speed)), TCBS ([developers.tcbs.com.vn](https://developers.tcbs.com.vn)). Khoá tài khoản vnstocks.com (dạng `vnstock_...`) chỉ là khoá tài khoản vnstock, **không dùng** làm khoá nguồn dữ liệu.
 3. Mở ứng dụng → **Cài đặt → Nguồn dữ liệu thị trường**, dán khoá và bấm Lưu. Khoá được lưu trong **kho bảo mật của hệ điều hành** (Windows Credential Manager / macOS Keychain / Linux Secret Service) và chỉ truyền vào tiến trình sidecar qua biến môi trường. Thay đổi khoá hoặc chế độ dữ liệu sẽ tự khởi động lại sidecar.
    - Khi phát triển, có thể đặt khoá bằng biến môi trường thay cho keychain (`FHSC_API_KEY`, `SSI_API_KEY`, `SSI_API_SECRET`, `DNSE_API_KEY`, `DNSE_API_SECRET`, `TCBS_API_KEY`).
 

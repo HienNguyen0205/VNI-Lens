@@ -391,5 +391,15 @@ mod tests {
         assert!(!err.is_retryable());
         let err = crate::CoreError::sidecar("RATE_LIMITED", "x", false);
         assert!(err.is_retryable());
+        let key_err =
+            crate::CoreError::sidecar("AUTH_KEY_INVALID", "Khoá FHSC không hợp lệ", false);
+        assert_eq!(key_err.code(), crate::ErrorCode::Unauthorized);
+        assert!(!key_err.is_retryable());
+        assert_eq!(key_err.user_message(), "Khoá FHSC không hợp lệ");
+        let policy_err =
+            crate::CoreError::sidecar("KEY_POLICY_BLOCKED", "Dùng khoá Open API của nguồn", false);
+        assert_eq!(policy_err.code(), crate::ErrorCode::Unauthorized);
+        assert!(!policy_err.is_retryable());
+        assert_eq!(policy_err.user_message(), "Dùng khoá Open API của nguồn");
     }
 }

@@ -118,6 +118,7 @@ impl CoreError {
                     ErrorCode::NoSource
                 }
                 "UNKNOWN_SYMBOL" | "NOT_FOUND" => ErrorCode::NotFound,
+                "AUTH_KEY_INVALID" | "KEY_POLICY_BLOCKED" => ErrorCode::Unauthorized,
                 "UPSTREAM_BAD_REQUEST"
                 | "BAD_REQUEST"
                 | "EMPTY_SYMBOLS"
@@ -147,6 +148,7 @@ impl CoreError {
             CoreError::Sidecar { code, message, .. } if code == "NO_SOURCE_KEYS" => {
                 "Chưa cấu hình khoá nguồn dữ liệu vnstock. Mở Cài đặt hoặc bật chế độ demo.".to_string()
             }
+            CoreError::Sidecar { message, .. } => message.clone(),
             CoreError::Transport(_) | CoreError::Timeout(_) => {
                 "Không kết nối được dịch vụ dữ liệu (sidecar). Đang thử khởi động lại…".to_string()
             }

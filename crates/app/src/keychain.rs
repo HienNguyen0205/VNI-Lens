@@ -40,14 +40,14 @@ pub const SOURCES: &[SourceSpec] = &[
     SourceSpec {
         id: "fhsc",
         label: "FHS / FHSC",
-        hint: "Nguồn chính cho bảng giá, độ rộng thị trường, sức mạnh ngành và dữ liệu cơ bản (Open API key tại vnstocks.com).",
+        hint: "Nguồn chính cho bảng giá, độ rộng thị trường, sức mạnh ngành và dữ liệu cơ bản. Tạo API Key tại FHSC (invest.fhsc.com.vn/quan-ly-api); không dùng khoá tài khoản vnstocks.com.",
         kind: KeyKind::Data,
         fields: &[KeyField { env: "FHSC_API_KEY", label: "FHSC API Key" }],
     },
     SourceSpec {
         id: "ssi",
         label: "SSI",
-        hint: "Thay thế cho nến, chỉ số và danh sách mã.",
+        hint: "Thay thế cho nến, chỉ số và danh sách mã. Tạo khoá tại developers.ssi.com.vn.",
         kind: KeyKind::Data,
         fields: &[
             KeyField { env: "SSI_API_KEY", label: "SSI API Key" },
@@ -57,7 +57,7 @@ pub const SOURCES: &[SourceSpec] = &[
     SourceSpec {
         id: "dnse",
         label: "DNSE",
-        hint: "Thay thế cho nến, chỉ số và sổ lệnh.",
+        hint: "Thay thế cho nến, chỉ số và sổ lệnh. Tạo khoá tại developers.dnse.com.vn (đăng nhập EntradeX; API Secret chỉ hiện một lần).",
         kind: KeyKind::Data,
         fields: &[
             KeyField { env: "DNSE_API_KEY", label: "DNSE API Key" },
@@ -67,7 +67,7 @@ pub const SOURCES: &[SourceSpec] = &[
     SourceSpec {
         id: "tcbs",
         label: "TCBS",
-        hint: "Thay thế cho bảng giá và nến.",
+        hint: "Thay thế cho bảng giá và nến. Tạo khoá tại developers.tcbs.com.vn.",
         kind: KeyKind::Data,
         fields: &[KeyField { env: "TCBS_API_KEY", label: "TCBS API Key" }],
     },
